@@ -52,3 +52,4 @@
 | [021](021-msix-as-claude-source.md) | Копия Claude собирается из MSIX-пакета, когда Squirrel-папки нет | Accepted |
 | [022](022-claude-signature-ca-pin.md) | Подпись скачиваемого Claude: CN и отпечаток удостоверяющего центра | Accepted |
 | [023](023-backup-model.md) | Запасная модель: отказ провайдера не останавливает сессию | Accepted |
+| [024](024-agent-kit-language.md) | Язык agent-kit: заготовки и задания модели — как у окна PGC | Accepted |

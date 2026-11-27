@@ -207,6 +207,10 @@ pub const CRITIC_ENV: [&str; 4] = [
     "AGENT_KIT_CRITIC_VIA",
 ];
 
+/// Язык заготовок и заданий модели agent-kit (ADR-025 agent-kit): как у окна PGC, а не
+/// унаследованный от сессии, из которой запустили PGC.
+pub const LANG_ENV: &str = "AGENT_KIT_LANG";
+
 /// Модель-критик для скриптов проекта: адрес шлюза, его токен и модель. Пусто, если она не
 /// выбрана, шлюз стоит или её нет среди запущенных моделей (шлюз не перезапускали).
 pub fn critic_env(config: &Config, status: &UiStatus) -> Vec<(String, String)> {
@@ -260,12 +264,14 @@ pub fn code_env(
     // сжимает разговор. Заниженное — нет: если его почти целиком занимают инструменты MCP,
     // сжимать нечего, и сессия сжимается по кругу (видели вживую на 200K и 626 инструментах).
     let window = console_window(limits);
-    let remove = inherited
+    let mut remove: Vec<String> = inherited
         .filter(|name| {
             let upper = name.to_ascii_uppercase();
             HOST_ENV_PREFIXES.iter().any(|p| upper.starts_with(p))
         })
         .collect();
+    // Унаследованный язык agent-kit — от другой сессии; свой задаём ниже.
+    remove.push(LANG_ENV.into());
     // Заголовок и строку «Default» Claude Code подписывает самим ID модели. Псевдоним
     // `claude-…` нужен только фильтру имён Desktop (ADR-005), а шлюз понимает и настоящий
     // ID — консоль получает его, как у `ollama launch claude`. Тот же ID у двух моделей
@@ -315,6 +321,9 @@ pub fn code_env(
         ("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST".into(), "1".into()),
         // Инструменты MCP — по требованию (ADR-007). В Desktop это ключ `toolSearchEnabled`.
         ("ENABLE_TOOL_SEARCH".into(), "true".into()),
+        // agent-kit берёт язык заготовок и заданий модели отсюда, когда его позвали без
+        // `--lang` (например, из сессии агента).
+        (LANG_ENV.into(), crate::i18n::current().into()),
     ]);
     set.extend(
         SESSION_ENV
@@ -894,6 +903,9 @@ pub fn launch(
         command.env_remove(name);
     }
     command.envs(critic_env(config, status));
+    // Язык agent-kit — как у окна, а не унаследованный (ADR-025 agent-kit).
+    command.env_remove(LANG_ENV);
+    command.env(LANG_ENV, crate::i18n::current());
     // Прокси приложения: сам Claude (Chromium, loopback он обходит сам) и сессии Code
     // (окружение). shortcut: смену прокси при открытом Claude окно не замечает как «изменились
     // настройки» — переоткрыть Claude подсказывает окно прокси; учесть в run_state, если
@@ -1758,7 +1770,11 @@ mod tests {
             &Default::default(),
         )
         .unwrap();
-        assert_eq!(remove.len(), 9, "{remove:?}");
+        assert_eq!(remove.len(), 10, "{remove:?}");
+        assert!(
+            remove.contains(&LANG_ENV.to_string()),
+            "язык agent-kit задаёт PGC, не родительская сессия"
+        );
         assert!(
             !remove.contains(&"MCP_TIMEOUT".to_string()),
             "настройка пользователя"
@@ -1771,6 +1787,7 @@ mod tests {
         assert_eq!(get("ANTHROPIC_AUTH_TOKEN"), Some("tok"));
         // Консоль — с настоящим ID модели, не с псевдонимом Desktop.
         assert_eq!(get("ANTHROPIC_MODEL"), Some("claude-p-1"));
+        assert_eq!(get(LANG_ENV), Some("ru"), "язык окна; в тестах — русский");
         // Основная не выбрана — все роли на первой модели.
         for role in ["SONNET", "OPUS", "HAIKU", "FABLE"] {
             assert_eq!(

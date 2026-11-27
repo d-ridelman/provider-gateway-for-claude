@@ -1174,7 +1174,7 @@ pub fn undo_apply(
 
 /// Язык текстов agent-kit для человека — как у окна PGC.
 fn lang() -> &'static str {
-    if crate::i18n::is_ru() { "ru" } else { "en" }
+    crate::i18n::current()
 }
 
 fn cli(kit: &Path) -> PathBuf {

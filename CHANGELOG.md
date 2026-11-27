@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- **agent-kit follows the language of the PGC window, project templates and model prompts included.** The bundled agent-kit now ships Russian and English templates and writes the critic's brief, setup proposals and draft prompts in the chosen language; `--lang` still wins, and `AGENT_KIT_LANG` is the fallback. PGC sets that variable to its own window language for both the Claude Code console and Claude Desktop, dropping an inherited value (ADR-024).
+
 ## [0.2.5] - 2026-11-27
 
 ### Added
