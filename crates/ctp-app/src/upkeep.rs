@@ -373,7 +373,8 @@ pub fn refresh_translation(config_dir: &Path, app: &Path, mode: Fetch) -> Result
 
     let mut note = String::new();
     let mut en: Option<HashSet<String>> = None;
-    let due = current.is_none() || (mode != Fetch::Launch && meta.claude_version != version);
+    let due = current.is_none()
+        || (mode != Fetch::Launch && !same_version(&meta.claude_version, &version));
     if due && skip_after_failure(last_failure.as_ref(), &version, mode) {
         note = tr!(
             " (скачать не вышло, повтор позже)",
@@ -424,9 +425,14 @@ pub fn refresh_translation(config_dir: &Path, app: &Path, mode: Fetch) -> Result
             at: std::time::Instant::now(),
             hidden: mode == Fetch::Watch,
         });
+        // В журнал: при уже скачанном переводе итог иначе виден только в строке самопроверки.
         match downloaded {
-            Ok(saved) => note = saved,
+            Ok(saved) => {
+                tracing::info!(%version, note = %saved, "Claude translation downloaded");
+                note = saved;
+            }
             Err(exc) if current.is_some() => {
+                tracing::info!(%version, error = %format!("{exc:#}"), "Claude translation not updated");
                 note = tr!(" (обновить не вышло: {exc:#})", " (update failed: {exc:#})");
             }
             Err(exc) => return Err(exc.context(not_downloaded(&file))),
@@ -474,7 +480,7 @@ fn refresh_catalog(config_dir: &Path, version: &str, mode: Fetch) {
             .and_then(|raw| serde_json::from_slice(&raw).ok())
             .unwrap_or_default()
     };
-    if read_meta().catalog_version == version {
+    if same_version(&read_meta().catalog_version, version) {
         return;
     }
     let mut last_failure = CATALOG_DOWNLOAD.lock().unwrap_or_else(|p| p.into_inner());
@@ -903,7 +909,20 @@ fn translation_is_for(config_dir: &Path, version: &str) -> bool {
     fs::read(config_dir.join(TRANSLATION_META))
         .ok()
         .and_then(|raw| serde_json::from_slice::<TranslationMeta>(&raw).ok())
-        .is_some_and(|meta| meta.claude_version == version)
+        .is_some_and(|meta| same_version(&meta.claude_version, version))
+}
+
+/// Одна версия Claude из MSIX (`app-18.19841.1.0`) и из Squirrel или портативного
+/// (`app-18.19841.1`): перевод скачивается под версию, а не под способ установки.
+fn same_version(a: &str, b: &str) -> bool {
+    let key = |version: &str| {
+        let mut parts: Vec<&str> = version.trim_start_matches("app-").split('.').collect();
+        while parts.len() > 1 && parts.last() == Some(&"0") {
+            parts.pop();
+        }
+        parts.join(".")
+    };
+    key(a) == key(b)
 }
 
 /// Папка версии и её главные файлы не менялись `quiet`: установщик Claude закончил.
@@ -1053,7 +1072,19 @@ mod tests {
         )
         .unwrap();
         assert!(translation_is_for(&dir, "app-6.1.0"));
+        // Та же версия из MSIX (`app-6.1.0.0`): перевод под неё уже есть.
+        assert!(translation_is_for(&dir, "app-6.1.0.0"));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn msix_and_squirrel_labels_of_one_version_are_the_same_version() {
+        assert!(same_version("app-18.19841.1.0", "app-18.19841.1"));
+        assert!(same_version("app-18.19841.1", "app-18.19841.1"));
+        assert!(!same_version("app-18.19841.10", "app-18.19841.1"));
+        assert!(!same_version("app-18.19841.2", "app-18.19841.1"));
+        assert!(!same_version("", "app-18.19841.1"));
+        assert!(!same_version("app", "app-18.19841.1"));
     }
 
     /// Фоновая подготовка на настоящем Claude и папке настроек (перевод под версию уже

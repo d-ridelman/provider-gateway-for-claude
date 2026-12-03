@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- **An MSIX and a portable install of the same Claude version now count as one version for the Russian translation.** MSIX names a version `18.19841.1.0`, the portable and Squirrel installs `18.19841.1`. After a switch between them, PGC took the translation for another version: it downloaded it again at the next checks until a download succeeded, and the Russian copy was not prepared in the background meanwhile. The log now also records how a translation update ended, with the built-in browser's error when claude.ai refuses curl.
+
 ## [0.2.5] - 2026-11-29
 
 ### Added
