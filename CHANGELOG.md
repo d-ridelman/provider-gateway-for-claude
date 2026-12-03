@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
-- **Instructions and Memory in a Code session's panel of the Claude copy.** Third-party mode hides both; the copy, with or without Russian, brings them back as in regular Claude: Instructions edits the session folder's `CLAUDE.md`, Memory shows the status of Claude Code's auto memory and its files, and the auto memory switch in Settings → Claude Code saves to Claude Code's `settings.json`. Third-party mode gets no texts for these panels from Anthropic, so PGC brings its own in Russian and English; other interface languages keep them hidden. Folder environments, SSH and WSL panels stay off. If a new Claude version moves these places, the copy is built without them and the Code tab line in Settings says so (ADR-026).
+- **Instructions and Memory in a Code session's panel of the Claude copy.** Third-party mode hides both; the copy, with or without Russian, brings them back as in regular Claude: Instructions edits the session folder's `CLAUDE.md`, Memory shows the status of Claude Code's auto memory and its files, and the auto memory switch in Settings → Claude Code saves to Claude Code's `settings.json`. Third-party mode gets no texts for these panels from Anthropic, so PGC brings its own in Russian and English; other interface languages keep them hidden. Folder environments, SSH and WSL panels stay off. If a new Claude version moves these places, the copy is built without them; with Russian on, the Code tab line in Settings says so (ADR-026).
 
 ### Changed
 
