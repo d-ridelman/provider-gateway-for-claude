@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- **Instructions and Memory in a Code session's panel of the Claude copy.** Third-party mode hides both; the copy, with or without Russian, brings them back as in regular Claude: Instructions edits the session folder's `CLAUDE.md`, Memory shows the status of Claude Code's auto memory and its files, and the auto memory switch in Settings → Claude Code saves to Claude Code's `settings.json`. Third-party mode gets no texts for these panels from Anthropic, so PGC brings its own in Russian and English; other interface languages keep them hidden. Folder environments, SSH and WSL panels stay off. If a new Claude version moves these places, the copy is built without them and the Code tab line in Settings says so (ADR-026).
+
 ### Changed
 
 - **The compaction window now counts from the model's own window.** A provider row keeps each model's window: from the OpenCode catalog when the model is picked or the list is loaded, or typed in the new **Model windows** block of the provider form. A percentage and a token value in the field are taken from the smaller of that window and Claude's session window (no longer from a fixed 200K for rows without `[1m]`, which gave a row with reasoning levels 100K for `40%` while its session had 1M). With the field empty, PGC writes the model's window where it is known and smaller than the session window, as Ollama does; one value per provider, the smallest, because Claude Code folds a provider's keys into one. PGC now remembers what it wrote (`compact-keys.json`) and takes off its keys of removed models and providers unless you changed them; the console takes the main model's window from the provider row first (ADR-025).

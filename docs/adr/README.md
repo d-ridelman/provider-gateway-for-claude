@@ -54,3 +54,4 @@
 | [023](023-backup-model.md) | Запасная модель: отказ провайдера не останавливает сессию | Accepted |
 | [024](024-agent-kit-language.md) | Язык agent-kit: заготовки и задания модели — как у окна PGC | Accepted |
 | [025](025-compact-from-model-window.md) | Окно сжатия считается от окна модели, пусто — окно модели, если оно меньше | Accepted |
+| [026](026-instructions-and-memory-in-the-copy.md) | «Инструкции» и «Память» в панели сессии копии — как в 1p | Accepted |

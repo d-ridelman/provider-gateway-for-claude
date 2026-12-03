@@ -6,7 +6,8 @@
 //! - `i18n/ru.json` — этот перевод (файл кладёт пользователь, в репозитории его нет);
 //! - в список языков бандлов добавлен `"ru"`: без этого русская Windows получает `en-US`;
 //! - хеш заголовка asar в `claude.exe` обновлён, иначе Electron не откроет архив;
-//! - в выборе папки Code включён пункт «Без папки» (см. `enable_folderless`).
+//! - в выборе папки Code включён пункт «Без папки» (см. `enable_folderless`);
+//! - в панели сессии Code — «Инструкции» и «Память», как в 1p (ADR-026, `CEDAR_PATCHES`).
 //!
 //! Подпись копии `claude.exe` после этого недействительна. Оригинал не меняется:
 //! копия лежит отдельно, файлы читаются, но не пишутся.
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 /// Файл перевода в папке настроек приложения.
 pub const TRANSLATION_FILE: &str = "claude-ru.json";
 /// Меняется, когда меняется сам патч: старые копии пересобираются.
-const PATCH_REV: u32 = 19;
+const PATCH_REV: u32 = 20;
 const BLOCK: usize = 4 * 1024 * 1024;
 const MARKER: &str = ".ctp-ru.json";
 
@@ -74,6 +75,67 @@ const HOST_SHELL: &str = r#"([A-Za-z0-9_$]+)\.disallowedTools=\[\.\.\.[A-Za-z0-9
 /// Вне MSIX у сессии нет VM: штатные `Bash` и `PowerShell` Claude Code остаются доступными (как
 /// во вкладке Code), а VM-инструмент закрыт, чтобы модель не выбирала его.
 const HOST_SHELL_ON: &str = r#"${1}.disallowedTools=[...${1}.disallowedTools??[],...${2}.${3}.filter(_q=>FROM||(_q!=="Bash"&&_q!=="PowerShell")),...(FROM?[]:[${2}.${7}]),...${4}.map(${5})],${6},${1}.toolAliases=FROM?{Bash:${2}.${7},WebFetch:${2}.${8}}:{WebFetch:${2}.${8}}"#;
+
+/// «Инструкции» и «Память» в панели сессии Code (ADR-026). В 3P их закрывает серверный флаг,
+/// которого нет во вшитом наборе: признак `cedarLedger` и проверки флага у обработчиков
+/// панелей. Снимаются только эти пять мест; SSH/WSL, папки сред и перенос памяти между
+/// сессиями остаются закрытыми.
+const CEDAR_PATCHES: [(&str, &str, &str); 5] = [
+    // «флаг && вкладка Code» → «вкладка Code»: строки открывает доступность вкладки Code.
+    (
+        "cedarLedger",
+        r#"(cedarLedger:[\w$]+\("cedarLedger",\(\(\)=>)[\w$]+\(\)&&([\w$]+\(\)\)\))"#,
+        "${1}${2}",
+    ),
+    // Статус, список, чтение, запись и удаление файлов «Памяти».
+    (
+        "memory status",
+        r#"if\(![\w$]+\.[\w$]+\(\)\)return\{status:"unavailable"\};(if\(![\w$]+\)return\{status:"not_running"\};)"#,
+        "${1}",
+    ),
+    // Восстановление удалённого файла памяти.
+    (
+        "memory restore",
+        r#"\|\|![\w$]+\.[\w$]+\(\)(\|\|[\w$]+ instanceof [\w$]+\.[\w$]+&&!await [\w$]+\.isTrusted\(\)\)return\{status:"failed"\})"#,
+        "${1}",
+    ),
+    // Чтение и сохранение `CLAUDE.md` папки сессии («Инструкции»).
+    (
+        "instructions folder",
+        r#"if\(![\w$]+\.[\w$]+\(\)\|\|(!\([\w$]+\.[\w$]+\(\)\|\|await [\w$]+\.[\w$]+\(\)\)\)return [\w$]+\([\w$]+\([\w$]+\.[\w$]+\.Unavailable\)\);let [\w$]+=await [\w$]+\.[\w$]+\([\w$]+\.[\w$]+\([\w$]+\),"CedarLedger"\))"#,
+        "if(${1}",
+    ),
+    // Переключатель автопамяти пишет `autoMemoryEnabled` в настройки Claude Code, как в 1p.
+    (
+        "autoMemoryEnabled",
+        r#"("autoMemoryEnabled"in [\w$]+)&&![\w$]+\(\)\?!1:"#,
+        "${1}&&!1?!1:",
+    ),
+];
+
+/// Английские тексты интерфейса — вшитые `defaultMessage` (ключи `dynamic:<id>`):
+/// каталог для en-US не читается. Сюда добавляются закрытые тексты (`secret:<id>`).
+const EN_DEFAULTS: &str = r#"(\{let\{defaultMessage:[\w$]+\}=[\w$]+\[[\w$]+\]\.props;typeof [\w$]+=="string"&&\([\w$]+\[[\w$]+\([\w$]+\)\]=[\w$]+\)\})return ([\w$]+)=Object\.freeze\(([\w$]+)\)"#;
+
+/// Свои тексты закрытых подписей панелей (ADR-026): в 1p их присылает сервер Anthropic.
+/// Правка таблицы — тоже правка патча: `PATCH_REV` + 1, иначе готовые копии её не получат.
+const CEDAR_TEXTS: &str = include_str!("cedar-texts.json");
+
+/// Закрытые тексты: ключ каталога `secret:<id>` → (ru, en).
+fn cedar_texts() -> &'static [(String, String, String)] {
+    static TEXTS: std::sync::OnceLock<Vec<(String, String, String)>> = std::sync::OnceLock::new();
+    TEXTS.get_or_init(|| {
+        let table: serde_json::Map<String, Value> =
+            serde_json::from_str(CEDAR_TEXTS).expect("cedar-texts.json");
+        table
+            .iter()
+            .map(|(id, text)| {
+                let text = |lang: &str| text[lang].as_str().unwrap_or_default().to_string();
+                (format!("secret:{id}"), text("ru"), text("en"))
+            })
+            .collect()
+    })
+}
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -152,17 +214,14 @@ fn js_files(node: &Value, prefix: &str, out: &mut Vec<(String, u64, u64)>) {
     }
 }
 
+/// Правка главного процесса: название, шаблон, замена.
+type Patch = (&'static str, &'static str, String);
+
 /// Патчи host-режима Cowork в `.vite/build/*.js`: снять `msix_required`, включить E2E-подмену
-/// проверки VM и ответить «да» на проверку VirtualMachinePlatform. Возвращает изменённые
-/// файлы для `rebuild`.
-fn host_cowork_changes(app_asar: &Path) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut file = File::open(app_asar).with_context(|| app_asar.display().to_string())?;
-    let header = read_header(&mut file)?;
-    let mut js = Vec::new();
-    js_files(&header.json, "", &mut js);
+/// проверки VM и ответить «да» на проверку VirtualMachinePlatform.
+fn host_cowork_patches() -> Vec<Patch> {
     let from_msix = FROM_MSIX;
-    // Название, шаблон, замена: каждый патч ровно один раз во всём архиве.
-    let patches = [
+    vec![
         ("msix_required", MSIX_CHECK, MSIX_CHECK_OFF.to_string()),
         ("E2E VM", E2E_VM_CHECK, E2E_VM_CHECK_ON.to_string()),
         ("VMP", VMP_CHECK, VMP_CHECK_OFF.to_string()),
@@ -194,57 +253,113 @@ fn host_cowork_changes(app_asar: &Path) -> Result<Vec<(String, Vec<u8>)>> {
                 "${{1}}if(!{from_msix})return{{ready:!1,error:\"VM is not used here\",failure:{{step:\"prepare\",code:\"no_vm\"}}}};"
             ),
         ),
-    ];
-    let compiled = patches
+    ]
+}
+
+fn cedar_patches() -> Vec<Patch> {
+    CEDAR_PATCHES
         .iter()
-        .map(|(name, pattern, with)| Ok((*name, Regex::new(pattern)?, with.as_bytes())))
-        .collect::<Result<Vec<_>>>()?;
-    let mut found = vec![0usize; compiled.len()];
-    let mut changes = Vec::new();
-    for (path, offset, size) in js {
-        if !path.starts_with(".vite/build/") {
-            continue;
-        }
-        let mut data = vec![0u8; size as usize];
-        file.seek(SeekFrom::Start(header.base + offset))?;
-        file.read_exact(&mut data)?;
-        let mut patched = data.clone();
-        for (i, (what, regex, with)) in compiled.iter().enumerate() {
-            let count = regex.find_iter(&patched).count();
-            if count == 0 {
-                continue;
-            }
-            ensure!(
-                count == 1,
-                "{}",
-                tr!(
-                    "патч «{what}» в {path} нашёл {count} мест, ожидалось 1",
-                    "patch \"{what}\" found {count} places in {path}, expected 1"
-                )
-            );
-            patched = regex.replace_all(&patched, *with).into_owned();
-            found[i] += 1;
-        }
-        if patched != data {
-            changes.push((path, patched));
-        }
-    }
-    for ((what, _, _), count) in compiled.iter().zip(&found) {
+        .map(|(name, pattern, with)| (*name, *pattern, with.to_string()))
+        .collect()
+}
+
+/// `.vite/build/*.js` главного процесса: путь и содержимое.
+fn main_files(app_asar: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut file = File::open(app_asar).with_context(|| app_asar.display().to_string())?;
+    let header = read_header(&mut file)?;
+    let mut js = Vec::new();
+    js_files(&header.json, "", &mut js);
+    js.into_iter()
+        .filter(|(path, ..)| path.starts_with(".vite/build/"))
+        .map(|(path, offset, size)| {
+            let mut data = vec![0u8; size as usize];
+            file.seek(SeekFrom::Start(header.base + offset))?;
+            file.read_exact(&mut data)?;
+            Ok((path, data))
+        })
+        .collect()
+}
+
+/// Ставит набор правок целиком: каждая должна совпасть ровно один раз во всех файлах (уже с
+/// правками предыдущих наборов), иначе отказ, и файлы остаются как были.
+fn apply_set(files: &mut [(String, Vec<u8>)], set: &str, patches: &[Patch]) -> Result<()> {
+    let mut work = files.to_vec();
+    for (what, pattern, with) in patches {
+        let regex = Regex::new(pattern)?;
+        let found: Vec<(usize, usize)> = work
+            .iter()
+            .enumerate()
+            .map(|(i, (_, data))| (i, regex.find_iter(data).count()))
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        let count: usize = found.iter().map(|(_, count)| count).sum();
         ensure!(
-            *count == 1,
+            count == 1,
             "{}",
             tr!(
-                "патч «{what}» в app.asar должен найтись ровно один раз, а нашёлся {count}",
-                "patch \"{what}\" must match app.asar exactly once, found {count}"
+                "{set}: патч «{what}» в app.asar должен найтись ровно один раз, а нашёлся {count}",
+                "{set}: patch \"{what}\" must match app.asar exactly once, found {count}"
             )
         );
+        let data = &mut work[found[0].0].1;
+        *data = regex.replace(data, with.as_bytes()).into_owned();
     }
-    Ok(changes)
+    files.clone_from_slice(&work);
+    Ok(())
+}
+
+/// Файлы, которые отличаются от исходных, — для `rebuild`.
+fn changed(
+    original: &[(String, Vec<u8>)],
+    files: Vec<(String, Vec<u8>)>,
+) -> Vec<(String, Vec<u8>)> {
+    files
+        .into_iter()
+        .zip(original)
+        .filter(|((_, new), (_, old))| new != old)
+        .map(|(file, _)| file)
+        .collect()
+}
+
+/// Изменённые файлы `app.asar` одного набора правок.
+fn set_changes(app_asar: &Path, set: &str, patches: &[Patch]) -> Result<Vec<(String, Vec<u8>)>> {
+    let original = main_files(app_asar)?;
+    let mut files = original.clone();
+    apply_set(&mut files, set, patches)?;
+    Ok(changed(&original, files))
+}
+
+fn host_cowork_changes(app_asar: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    set_changes(app_asar, "host Cowork", &host_cowork_patches())
 }
 
 /// Ложится ли host-патч Cowork на `app.asar` этой версии (без записи).
 pub fn host_cowork_available(app_dir: &Path) -> Result<()> {
     host_cowork_changes(&app_dir.join("resources").join("app.asar")).map(|_| ())
+}
+
+/// Ложатся ли правки «Инструкций» и «Памяти» на `app.asar` этой версии (без записи).
+pub fn cedar_available(app_dir: &Path) -> Result<()> {
+    let asar = app_dir.join("resources").join("app.asar");
+    set_changes(&asar, CEDAR_SET, &cedar_patches()).map(|_| ())
+}
+
+const CEDAR_SET: &str = "Instructions and Memory";
+
+/// Все правки `.vite/build` копии: host Cowork и «Инструкции»/«Память». Наборы независимы:
+/// не лёг один — копия собирается с остальными.
+fn main_changes(app_asar: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    let original = main_files(app_asar)?;
+    let mut files = original.clone();
+    for (set, patches) in [
+        ("host Cowork", host_cowork_patches()),
+        (CEDAR_SET, cedar_patches()),
+    ] {
+        if let Err(exc) = apply_set(&mut files, set, &patches) {
+            tracing::warn!(set, error = %format!("{exc:#}"), "app.asar patch set not applied");
+        }
+    }
+    Ok(changed(&original, files))
 }
 
 /// Запись файла по пути `a/b/c`; недостающие папки создаются.
@@ -343,41 +458,137 @@ fn replace_all(data: &[u8], old: &[u8], new: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `ion-dist.asar` с русским: `i18n/ru.json`, `i18n/dynamic/ru.json` (см. `catalog_ru`) и
-/// `"ru"` в списке языков бандлов. `catalog` — скачанный с claude.ai `dynamic/ru.json`,
-/// пусто — его нет.
+/// `"ru"` в списке языков бандлов; плюс закрытые тексты «Инструкций» и «Памяти» (`ion_changes`).
+/// `catalog` — скачанный с claude.ai `dynamic/ru.json`, пусто — его нет.
 pub fn patch_ion_dist(
     src: &Path,
     dst: &Path,
     ru_json: &[u8],
     catalog: &[u8],
 ) -> Result<(String, String)> {
-    let map: serde_json::Map<String, Value> =
-        serde_json::from_slice(ru_json).with_context(|| {
+    rebuild(src, dst, &ion_changes(src, ru_json, catalog)?)
+}
+
+/// Изменённые файлы `ion-dist.asar`. Перевод есть — русский язык (см. `patch_ion_dist`) с
+/// закрытыми текстами в `i18n/ru.json`; английские закрытые тексты — всегда, если их место
+/// нашлось. Пусто — архив копируется как есть.
+fn ion_changes(src: &Path, ru_json: &[u8], catalog: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut changes = Vec::new();
+    if !ru_json.is_empty() {
+        let map: serde_json::Map<String, Value> =
+            serde_json::from_slice(ru_json).with_context(|| {
+                tr!(
+                    "файл перевода — не JSON-объект",
+                    "translation file is not a JSON object"
+                )
+            })?;
+        let count = map.len();
+        ensure!(
+            count > 1000,
+            "{}",
             tr!(
-                "файл перевода — не JSON-объект",
-                "translation file is not a JSON object"
+                "в файле перевода слишком мало строк ({count})",
+                "translation file has too few strings ({count})"
             )
-        })?;
-    let count = map.len();
+        );
+        changes = locale_changes(src)?.files;
+        let menu = catalog_ru(src, &map, catalog);
+        tracing::info!(
+            translated = menu.translated,
+            total = menu.total,
+            "effort menu strings"
+        );
+        changes.push(("i18n/ru.json".to_string(), with_secret_texts(map, ru_json)?));
+        changes.push(("i18n/dynamic/ru.json".to_string(), menu.json));
+    }
+    match english_texts(src, &changes) {
+        Ok((path, data)) => match changes.iter_mut().find(|(existing, _)| *existing == path) {
+            Some(slot) => slot.1 = data,
+            None => changes.push((path, data)),
+        },
+        Err(exc) => {
+            tracing::warn!(error = %format!("{exc:#}"), "English Instructions and Memory texts not added");
+        }
+    }
+    Ok(changes)
+}
+
+/// Перевод с русскими закрытыми текстами. Ключ, который уже есть в переводе claude.ai, не
+/// трогаем; добавлять нечего — файл как был. Иначе файл пересобирается одной строкой: Claude
+/// читает его `JSON.parse` (построчный поиск — только у файла вида `{\n,"key":…}`).
+fn with_secret_texts(mut map: serde_json::Map<String, Value>, ru_json: &[u8]) -> Result<Vec<u8>> {
+    let mut added = false;
+    for (key, ru, _) in cedar_texts() {
+        if !map.contains_key(key) {
+            map.insert(key.clone(), Value::String(ru.clone()));
+            added = true;
+        }
+    }
+    Ok(if added {
+        serde_json::to_vec(&map)?
+    } else {
+        ru_json.to_vec()
+    })
+}
+
+/// Английские закрытые тексты в объекте вшитых английских текстов (`EN_DEFAULTS`): ровно одно
+/// место во всех бандлах, иначе отказ. `changes` — уже изменённые файлы: правка ложится поверх.
+fn english_texts(src: &Path, changes: &[(String, Vec<u8>)]) -> Result<(String, Vec<u8>)> {
+    let regex = Regex::new(EN_DEFAULTS)?;
+    let mut file = File::open(src).with_context(|| src.display().to_string())?;
+    let header = read_header(&mut file)?;
+    let mut js = Vec::new();
+    js_files(&header.json, "", &mut js);
+    let mut found = Vec::new();
+    for (path, offset, size) in js.into_iter().filter(|(p, ..)| p.starts_with("assets/")) {
+        let data = match changes.iter().find(|(existing, _)| *existing == path) {
+            Some((_, data)) => data.clone(),
+            None => {
+                let mut data = vec![0u8; size as usize];
+                file.seek(SeekFrom::Start(header.base + offset))?;
+                file.read_exact(&mut data)?;
+                data
+            }
+        };
+        let count = regex.find_iter(&data).count();
+        if count > 0 {
+            found.push((path, data, count));
+        }
+    }
+    let count: usize = found.iter().map(|(.., count)| count).sum();
     ensure!(
-        count > 1000,
+        count == 1,
         "{}",
         tr!(
-            "в файле перевода слишком мало строк ({count})",
-            "translation file has too few strings ({count})"
+            "английские тексты интерфейса: мест {count}, ожидалось 1",
+            "English interface texts: {count} places, expected 1"
         )
     );
-
-    let mut changes = locale_changes(src)?.files;
-    let menu = catalog_ru(src, &map, catalog);
-    tracing::info!(
-        translated = menu.translated,
-        total = menu.total,
-        "effort menu strings"
-    );
-    changes.push(("i18n/ru.json".to_string(), ru_json.to_vec()));
-    changes.push(("i18n/dynamic/ru.json".to_string(), menu.json));
-    rebuild(src, dst, &changes)
+    let (path, data, _) = found.remove(0);
+    let texts: serde_json::Map<String, Value> = cedar_texts()
+        .iter()
+        .map(|(key, _, en)| (key.clone(), Value::String(en.clone())))
+        .collect();
+    let texts = serde_json::to_vec(&texts)?;
+    let caps = regex.captures(&data).context("English interface texts")?;
+    let whole = caps.get(0).context("English interface texts")?;
+    // Склеиваем руками, а не `replace`: `$` в текстах не должен читаться как группа.
+    let patched = [
+        &data[..whole.start()],
+        &caps[1],
+        b"Object.assign(".as_slice(),
+        &caps[3],
+        b",".as_slice(),
+        &texts,
+        b");return ".as_slice(),
+        &caps[2],
+        b"=Object.freeze(".as_slice(),
+        &caps[3],
+        b")".as_slice(),
+        &data[whole.end()..],
+    ]
+    .concat();
+    Ok((path, patched))
 }
 
 /// Запасной перевод подписей каталога моделей (уровни усилий, их описание, режимы
@@ -580,7 +791,7 @@ const ENV_PRELUDE: &str = r#";(()=>{try{const real=process.env.CTP_REAL_LOCALAPP
 /// ещё нет — можно ли её встроить (точка входа главного процесса читается).
 pub fn env_prelude_ok(app_dir: &Path, cache_root: &Path) -> bool {
     let Ok(version) = version_folder(app_dir) else {
-        return env_prelude_change(&app_dir.join("resources").join("app.asar")).is_ok();
+        return env_prelude_change(&app_dir.join("resources").join("app.asar"), &[]).is_ok();
     };
     let copy_asar = cache_root.join(version).join("resources").join("app.asar");
     if copy_asar.is_file() {
@@ -594,19 +805,23 @@ pub fn env_prelude_ok(app_dir: &Path, cache_root: &Path) -> bool {
                 .any(|w| w == REAL_LOCALAPPDATA_VAR.as_bytes())
         });
     }
-    env_prelude_change(&app_dir.join("resources").join("app.asar")).is_ok()
+    env_prelude_change(&app_dir.join("resources").join("app.asar"), &[]).is_ok()
 }
 
 /// Точка входа главного процесса из `package.json` архива `app.asar` и она же со
-/// вставкой `ENV_PRELUDE` (после `"use strict";`, если файл с него начинается).
-fn env_prelude_change(app_asar: &Path) -> Result<(String, Vec<u8>)> {
+/// вставкой `ENV_PRELUDE` (после `"use strict";`, если файл с него начинается). `changes` —
+/// уже изменённые файлы: точка входа берётся оттуда, если она среди них.
+fn env_prelude_change(app_asar: &Path, changes: &[(String, Vec<u8>)]) -> Result<(String, Vec<u8>)> {
     let package: Value = serde_json::from_slice(&read_asar_file(app_asar, "package.json")?)?;
     let main = package
         .get("main")
         .and_then(Value::as_str)
         .map(|m| m.trim_start_matches("./").to_string())
         .with_context(|| tr!("в package.json нет main", "package.json has no main"))?;
-    let entry = read_asar_file(app_asar, &main)?;
+    let entry = match changes.iter().find(|(path, _)| *path == main) {
+        Some((_, data)) => data.clone(),
+        None => read_asar_file(app_asar, &main)?,
+    };
     let strict = br#""use strict";"#;
     let mut patched = Vec::with_capacity(entry.len() + ENV_PRELUDE.len());
     if entry.starts_with(strict) {
@@ -901,7 +1116,8 @@ fn trash_name(version: &str) -> String {
 
 /// Сначала патч (если версия не подходит — отказ до копирования 700 МБ),
 /// потом копия остальных файлов, метка последней. Пустой `ru_json` — копия без перевода
-/// (английский интерфейс): в ней только настоящая AppData\Local для процессов Claude.
+/// (английский интерфейс): настоящая AppData\Local для процессов Claude, host Cowork,
+/// «Инструкции» и «Память» с английскими подписями.
 fn build(
     app_dir: &Path,
     building: &Path,
@@ -914,46 +1130,47 @@ fn build(
     }
     let src_exe = app_dir.join("claude.exe");
     let src_asar = app_dir.join("resources").join("ion-dist.asar");
+    let dst_asar = building.join("resources").join("ion-dist.asar");
     fs::create_dir_all(building.join("resources"))?;
     let mut exe = fs::read(&src_exe)?;
     let mut skip = vec![src_exe];
-    if !ru_json.is_empty() {
-        let (old_hash, new_hash) = patch_ion_dist(
-            &src_asar,
-            &building.join("resources").join("ion-dist.asar"),
-            ru_json,
-            catalog,
-        )?;
-        exe = patch_exe(&exe, &old_hash, &new_hash)?;
-        skip.push(src_asar);
+    let interface = ion_changes(&src_asar, ru_json, catalog).and_then(|changes| {
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let (old_hash, new_hash) = rebuild(&src_asar, &dst_asar, &changes)?;
+        patch_exe(&exe, &old_hash, &new_hash).map(Some)
+    });
+    match interface {
+        Ok(Some(patched)) => {
+            exe = patched;
+            skip.push(src_asar);
+        }
+        Ok(None) => {}
+        Err(exc) if !ru_json.is_empty() => return Err(exc),
+        // Копия без перевода и без английских подписей панелей — всё равно копия.
+        Err(exc) => {
+            let _ = fs::remove_file(&dst_asar);
+            tracing::warn!(error = %format!("{exc:#}"), "interface bundle not patched");
+        }
     }
     // Настоящая AppData\Local для процессов копии. Не вышло (Claude устроен иначе) —
     // русская копия всё равно собирается, без этой правки; самопроверка это покажет.
     // Копия без перевода без неё не нужна: тогда отказ, и запускается оригинал.
     let src_app = app_dir.join("resources").join("app.asar");
     let dst_app = building.join("resources").join("app.asar");
-    let mut changes: Vec<(String, Vec<u8>)> = Vec::new();
-    match env_prelude_change(&src_app) {
-        Ok(change) => changes.push(change),
+    let mut changes = main_changes(&src_app).unwrap_or_else(|exc| {
+        tracing::warn!(error = %format!("{exc:#}"), "app.asar bundles not read");
+        Vec::new()
+    });
+    match env_prelude_change(&src_app, &changes) {
+        Ok((path, data)) => match changes.iter_mut().find(|(existing, _)| *existing == path) {
+            Some(slot) => slot.1 = data,
+            None => changes.push((path, data)),
+        },
         Err(exc) if ru_json.is_empty() => return Err(exc),
         Err(exc) => {
             tracing::warn!(error = %format!("{exc:#}"), "child environment fix not applied");
-        }
-    }
-    match host_cowork_changes(&src_app) {
-        Ok(host) => {
-            for (path, data) in host {
-                if changes.iter().any(|(existing, _)| existing == &path) {
-                    tracing::warn!(
-                        "host Cowork patch and env prelude target the same file: {path}"
-                    );
-                    continue;
-                }
-                changes.push((path, data));
-            }
-        }
-        Err(exc) => {
-            tracing::warn!(error = %format!("{exc:#}"), "host Cowork patch not applied");
         }
     }
     let applied = if changes.is_empty() {
@@ -1496,6 +1713,259 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Места «Инструкций» и «Памяти» в главном процессе — как в Claude 18.19841.1.
+    const CEDAR_CODE: &str = r#"cedarLedger:gz("cedarLedger",(()=>lVi()&&AR())),distantLedger:gz("distantLedger",lVi);function W(e){return"autoMemoryEnabled"in e&&!dVi()?!1:DKc(e)}"#;
+    const CEDAR_CODE_2: &str = r#"async function an(e){if(!t.jet())return{status:"unavailable"};if(!e)return{status:"not_running"};let n=1}async function Nn(e,r,n){if(!e||r?.name!==n||!t.jet()||e instanceof Se.t&&!await e.isTrusted())return{status:"failed"};try{}catch{}}async function X(e){if(!t.jet()||!(t.Y8()||await t.X8()))return a(Y(t.r1t.Unavailable));let s=await t.r5(t.gDt(e),"CedarLedger")}"#;
+
+    fn host_code() -> String {
+        r#"if(e==="win32"&&!oa())return{status:"unsupported",reason:H().formatMessage({defaultMessage:"Cowork requires Claude Desktop be installed with our modern installer",id:"EmeqFY8DA1"}),unsupportedCode:"msix_required"};let x=Bo("CLAUDE_E2E_ASSUME_VM_SUPPORTED")?nV:Xbi();async function Txi(){await U().overlayApplied();let e=hxi();return(e?.status==="unsupported"&&e.unsupportedCode.startsWith("disabled_by_")?e:Oxi(bxi)).status!=="supported"||await i5r()}async function YBa(e,t){return await rV(),iV().status==="supported"&&(pa((0,n.join)(UQ(),G_a),SI.sha).catch((()=>void 0)),EQ?1:2)}class K{async prepareForVM(e,t={}){if(this.noSessionRunsOnThisComputer())return 1}}e.disallowedTools=[...e.disallowedTools??[],...t.JCt,...Ve.map($f)],N.m(e,"deny",Ve),e.toolAliases={Bash:t.eTt,WebFetch:t.tTt};function pf(e){return e.filter((e=>e.startsWith("mcp__")||t.KCt.includes(e)))}let i6={async startVM(){try{return await BZ(void 0,void 0,{caller:"page",autoReinstall:!1}),{success:!0}}catch(e){return{success:!1}}}};async function BZ(e,t,n){let r=Date.now();if(await Jz(),bZ)return X.info("[startVM] VM startup already in progress, waiting..."),bZ.promise;let o=Yz();if(o.status!=="supported"){let e=o.status==="unsupported"?o.unsupportedCode:o.status;X.warn(`[startVM] VM not supported (${process.platform}/${process.arch}, ${e}), skipping`);return}if(Qy())return}"#.to_string()
+    }
+
+    #[test]
+    fn instructions_and_memory_open_five_places_next_to_host_cowork() {
+        let dir = temp_dir("cedar");
+        let src = dir.join("app.asar");
+        // Host Cowork и половина мест «Инструкций» в одном файле: обе правки должны остаться.
+        write_asar(
+            &src,
+            &[
+                (
+                    ".vite/build/index.chunk-main.js".into(),
+                    format!("{}{CEDAR_CODE}", host_code()).into_bytes(),
+                ),
+                (".vite/build/index.chunk-mem.js".into(), CEDAR_CODE_2.into()),
+            ],
+        );
+        let changes = main_changes(&src).unwrap();
+        assert_eq!(changes.len(), 2);
+        let main = String::from_utf8_lossy(&changes[0].1);
+        assert!(
+            main.contains(r#"if(e==="win32"&&!1)return"#),
+            "host: {main}"
+        );
+        assert!(main.contains(r#"gz("cedarLedger",(()=>AR()))"#), "{main}");
+        // Остальные потребители флага закрыты, как были.
+        assert!(main.contains(r#"gz("distantLedger",lVi)"#), "{main}");
+        assert!(
+            main.contains(r#""autoMemoryEnabled"in e&&!1?!1:DKc(e)"#),
+            "{main}"
+        );
+        let memory = String::from_utf8_lossy(&changes[1].1);
+        assert!(!memory.contains("jet()"), "{memory}");
+        assert!(
+            memory.contains(r#"{if(!e)return{status:"not_running"};"#),
+            "{memory}"
+        );
+        assert!(
+            memory.contains(r#"r?.name!==n||e instanceof Se.t"#),
+            "{memory}"
+        );
+        assert!(
+            memory.contains(r#"if(!(t.Y8()||await t.X8()))return"#),
+            "{memory}"
+        );
+        assert!(cedar_available(&dir.join("none")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn instructions_and_memory_apply_whole_or_not_at_all() {
+        let dir = temp_dir("cedar-partial");
+        let src = dir.join("app.asar");
+        // Нет записи `autoMemoryEnabled` (другая версия): набор не ставится вовсе, host — да.
+        let no_write = CEDAR_CODE.split(";function W").next().unwrap();
+        for (main, mem) in [
+            (no_write.to_string(), CEDAR_CODE_2.to_string()),
+            // Место нашлось дважды — тоже отказ.
+            (
+                CEDAR_CODE.to_string(),
+                format!("{CEDAR_CODE_2}{CEDAR_CODE_2}"),
+            ),
+        ] {
+            write_asar(
+                &src,
+                &[
+                    (
+                        ".vite/build/index.chunk-main.js".into(),
+                        format!("{}{main}", host_code()).into_bytes(),
+                    ),
+                    (".vite/build/index.chunk-mem.js".into(), mem.into_bytes()),
+                ],
+            );
+            let changes = main_changes(&src).unwrap();
+            assert_eq!(changes.len(), 1, "only host Cowork");
+            let text = String::from_utf8_lossy(&changes[0].1);
+            assert!(text.contains(r#"if(e==="win32"&&!1)return"#));
+            assert!(text.contains("lVi()&&AR()"), "{text}");
+            assert!(set_changes(&src, CEDAR_SET, &cedar_patches()).is_err());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Английские тексты интерфейса — как `yo()` в Claude 18.19841.1.
+    const EN_YO: &str = r#"var vo;function yo(){if(vo)return vo;let e={};for(let t in sr){let{defaultMessage:n}=sr[t].props;typeof n=="string"&&(e[bn(t)]=n)}return vo=Object.freeze(e),vo}"#;
+
+    #[test]
+    fn english_texts_join_the_built_in_defaults() {
+        let dir = temp_dir("cedar-en");
+        let src = dir.join("src.asar");
+        sample_asar_full(&src, LOCALES, EN_YO.as_bytes());
+        let changes = ion_changes(&src, &[], &[]).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].0, "assets/v1/b.js");
+        let js = String::from_utf8(changes[0].1.clone()).unwrap();
+        assert!(js.contains(r#"Object.assign(e,{"#), "{js}");
+        assert!(js.ends_with("});return vo=Object.freeze(e),vo}"), "{js}");
+        for (key, _, en) in cedar_texts() {
+            assert!(
+                js.contains(&format!("{}:{}", json!(key), json!(en))),
+                "{key}"
+            );
+        }
+        // Настоящий JS: `yo()` отдаёт и свои тексты, и закрытые (пропуск без node).
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let probe = dir.join("yo.js");
+            let body = r#";const sr={a:{props:{defaultMessage:"A"}}};const bn=(t)=>"dynamic:"+t;const m=yo();console.log(JSON.stringify([m["dynamic:a"],m["secret:h1mi9j"],Object.isFrozen(m)]))"#;
+            fs::write(&probe, [js.as_str(), body].concat()).unwrap();
+            let out = std::process::Command::new("node")
+                .arg(&probe)
+                .output()
+                .unwrap();
+            let got: Value = serde_json::from_slice(&out.stdout)
+                .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+            let instructions = cedar_texts()
+                .iter()
+                .find(|(key, ..)| key == "secret:h1mi9j")
+                .map(|(.., en)| en.clone())
+                .unwrap();
+            assert_eq!(got, json!(["A", instructions, true]));
+        }
+        // Нет такого места (другая версия) — английских текстов нет, архив без правки.
+        sample_asar(&src);
+        assert!(ion_changes(&src, &[], &[]).unwrap().is_empty());
+        // Два места — тоже без правки, а не наугад.
+        sample_asar_full(&src, LOCALES, format!("{EN_YO}{EN_YO}").as_bytes());
+        assert!(ion_changes(&src, &[], &[]).unwrap().is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn russian_texts_join_the_translation_without_replacing_its_own() {
+        let dir = temp_dir("cedar-ru");
+        let (src, dst) = (dir.join("src.asar"), dir.join("dst.asar"));
+        sample_asar(&src);
+        let mut ru: serde_json::Map<String, Value> =
+            serde_json::from_slice(&big_translation()).unwrap();
+        ru.insert("secret:h1mi9j".into(), "Свои инструкции claude.ai".into());
+        patch_ion_dist(&src, &dst, &serde_json::to_vec(&ru).unwrap(), &[]).unwrap();
+        let (raw, integ) = read_file(&dst, "i18n/ru.json");
+        assert_eq!(integ, integrity(&raw));
+        let out: serde_json::Map<String, Value> = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(out["secret:h1mi9j"], "Свои инструкции claude.ai");
+        for (key, text, _) in cedar_texts() {
+            if key != "secret:h1mi9j" {
+                assert_eq!(out[key.as_str()], text.as_str(), "{key}");
+            }
+        }
+        assert_eq!(out["key00042"], ru["key00042"]);
+        assert_eq!(out.len(), ru.len() + cedar_texts().len() - 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_without_translation_gets_english_texts_and_the_new_hash() {
+        let dir = temp_dir("cedar-plain");
+        let app = dir.join("install").join("app-9.9.9");
+        let resources = app.join("resources");
+        fs::create_dir_all(&resources).unwrap();
+        sample_asar_full(&resources.join("ion-dist.asar"), LOCALES, EN_YO.as_bytes());
+        write_asar(
+            &resources.join("app.asar"),
+            &[
+                (
+                    "package.json".into(),
+                    br#"{"main":".vite/build/index.pre.js"}"#.to_vec(),
+                ),
+                (".vite/build/index.pre.js".into(), CEDAR_CODE.into()),
+                (".vite/build/index.chunk-mem.js".into(), CEDAR_CODE_2.into()),
+            ],
+        );
+        let ion = header_hash(&resources.join("ion-dist.asar"));
+        let app_hash = header_hash(&resources.join("app.asar"));
+        fs::write(app.join("claude.exe"), format!("MZ{ion}MZ{app_hash}MZ")).unwrap();
+        let cache = dir.join("cache");
+        let exe = ensure_copy(&app, &cache, &[], &[]).unwrap();
+        let copy = cache.join("app-9.9.9").join("resources");
+        let (js, integ) = read_file(&copy.join("ion-dist.asar"), "assets/v1/b.js");
+        assert!(String::from_utf8_lossy(&js).contains("Object.assign(e,{"));
+        assert_eq!(integ, integrity(&js));
+        // Вставка окружения и правка `cedarLedger` в одной точке входа — обе на месте.
+        let (entry, _) = read_file(&copy.join("app.asar"), ".vite/build/index.pre.js");
+        let entry = String::from_utf8_lossy(&entry);
+        assert!(entry.contains("CTP_REAL_LOCALAPPDATA"), "{entry}");
+        assert!(entry.contains(r#"gz("cedarLedger",(()=>AR()))"#), "{entry}");
+        let exe_text = String::from_utf8(fs::read(&exe).unwrap()).unwrap();
+        assert!(!exe_text.contains(&ion));
+        assert!(exe_text.contains(&header_hash(&copy.join("ion-dist.asar"))));
+        assert!(exe_text.contains(&header_hash(&copy.join("app.asar"))));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Таблица текстов: id без повторов, ru и en непусты, скобки ICU парны, подстановки те же.
+    #[test]
+    fn cedar_texts_are_complete_and_well_formed() {
+        let raw: Vec<&str> = CEDAR_TEXTS
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.split('"').next())
+            .collect();
+        let unique: std::collections::HashSet<_> = raw.iter().collect();
+        assert_eq!(unique.len(), raw.len(), "повтор id");
+        assert_eq!(cedar_texts().len(), raw.len());
+        let placeholders = |text: &str| -> Vec<String> {
+            let mut depth = 0i32;
+            let mut names = Vec::new();
+            let mut current = String::new();
+            for c in text.chars() {
+                match c {
+                    '{' => {
+                        depth += 1;
+                        if depth == 1 {
+                            current.clear();
+                        }
+                    }
+                    '}' => {
+                        depth -= 1;
+                        assert!(depth >= 0, "{text}");
+                    }
+                    _ if depth == 1 => current.push(c),
+                    _ => {}
+                }
+                if c == '}' && depth == 0 {
+                    names.push(
+                        current
+                            .split(',')
+                            .next()
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                    );
+                }
+            }
+            assert_eq!(depth, 0, "{text}");
+            names.sort();
+            names.dedup();
+            names
+        };
+        for (key, ru, en) in cedar_texts() {
+            assert!(!ru.trim().is_empty() && !en.trim().is_empty(), "{key}");
+            assert_eq!(placeholders(ru), placeholders(en), "{key}");
+        }
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir()
             .join("agents")
@@ -1640,10 +2110,16 @@ mod tests {
         assert_ne!(old_hash, new_hash);
 
         let (data, integ) = read_file(&dst, "i18n/ru.json");
-        assert_eq!(data, ru);
+        // Перевод как был, плюс закрытые тексты «Инструкций» и «Памяти» (ADR-026).
+        let mut got: serde_json::Map<String, Value> = serde_json::from_slice(&data).unwrap();
+        got.retain(|key, _| !key.starts_with("secret:"));
+        assert_eq!(
+            got,
+            serde_json::from_slice::<serde_json::Map<String, Value>>(&ru).unwrap()
+        );
         assert_eq!(integ["blocks"].as_array().unwrap().len(), 2);
-        assert_eq!(integ["hash"], sha256_hex(&ru));
-        assert_eq!(integ["blocks"][1], sha256_hex(&ru[BLOCK..]));
+        assert_eq!(integ["hash"], sha256_hex(&data));
+        assert_eq!(integ["blocks"][1], sha256_hex(&data[BLOCK..]));
 
         // The effort menu's catalog strings: Claude reads them from the dynamic language file.
         // This sample has no dynamic/en-US.json, so the bundled catalog goes in whole.
@@ -1790,6 +2266,23 @@ mod tests {
             assert_eq!(expected.as_deref(), Some(patched.as_slice()), "{path}");
         }
         println!("{} бандлов совпали", changes.len());
+    }
+
+    /// Правки «Инструкций» и «Памяти» ложатся на настоящий Claude (только чтение):
+    /// `CTP_RU_APP=<…\app-x> cargo test -p ctp-app cedar_on_real_install -- --ignored`
+    #[test]
+    #[ignore]
+    fn cedar_on_real_install() {
+        let app = PathBuf::from(std::env::var_os("CTP_RU_APP").expect("CTP_RU_APP"));
+        cedar_available(&app).unwrap();
+        host_cowork_available(&app).unwrap();
+        let ion = app.join("resources").join("ion-dist.asar");
+        let (path, data) = english_texts(&ion, &[]).unwrap();
+        assert!(data.windows(14).any(|w| w == b"Object.assign("));
+        println!(
+            "{} правок app.asar, тексты en — {path}",
+            CEDAR_PATCHES.len()
+        );
     }
 
     /// Ручная проверка на установленном Claude (оригинал только читается):

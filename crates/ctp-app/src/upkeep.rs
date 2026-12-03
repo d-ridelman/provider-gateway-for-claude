@@ -709,9 +709,10 @@ pub fn check(config: &Config, config_dir: &Path, build_copy: bool) -> Check {
                 );
                 let env = crate::claude::copies_root()
                     .is_ok_and(|root| ruui::env_prelude_ok(&app, &root));
+                let cedar = ruui::cedar_available(&app).is_ok();
                 check.push_optional(
-                    patches.folderless && env,
-                    code_tab_line(patches.folderless, env),
+                    patches.folderless && env && cedar,
+                    code_tab_line(patches.folderless, env, cedar),
                 );
             }
             Err(exc) => check.push(
@@ -964,12 +965,12 @@ fn not_downloaded(file: &Path) -> String {
     )
 }
 
-/// Строка самопроверки про «Без папки» во вкладке Code русской копии.
 /// Одна строка самопроверки про вкладку Code русской копии: «Без папки» и обычная
-/// AppData\Local у процессов сессий (`ruui::ENV_PRELUDE`). Одна, а не две: правая колонка
-/// настроек должна помещаться без прокрутки.
-fn code_tab_line(folderless: bool, env: bool) -> String {
-    match (folderless, env) {
+/// AppData\Local у процессов сессий (`ruui::ENV_PRELUDE`), «Инструкции» и «Память» в панели
+/// сессии (ADR-026) — только если их нет. Одна, а не три: правая колонка настроек должна
+/// помещаться без прокрутки.
+fn code_tab_line(folderless: bool, env: bool, cedar: bool) -> String {
+    let line = match (folderless, env) {
         (true, true) => tr!(
             "Вкладка Code: «Без папки», обычная AppData\\Local",
             "Code tab: “No folder”, usual AppData\\Local"
@@ -986,6 +987,14 @@ fn code_tab_line(folderless: bool, env: bool) -> String {
             "Вкладка Code: нет «Без папки», AppData\\Local сессий — от копии",
             "Code tab: no “No folder”; sessions see the copy's AppData\\Local"
         ),
+    };
+    if cedar {
+        line
+    } else {
+        line + &tr!(
+            "; без «Инструкций» и «Памяти»",
+            "; no Instructions and Memory"
+        )
     }
 }
 
@@ -1261,10 +1270,12 @@ mod tests {
 
     #[test]
     fn code_tab_line_names_what_is_missing() {
-        assert!(code_tab_line(true, true).contains("обычная"));
-        assert!(code_tab_line(true, false).contains("от копии"));
-        assert!(code_tab_line(false, true).contains("не найден"));
-        assert!(code_tab_line(false, false).contains("нет «Без папки»"));
+        assert!(code_tab_line(true, true, true).contains("обычная"));
+        assert!(code_tab_line(true, false, true).contains("от копии"));
+        assert!(code_tab_line(false, true, true).contains("не найден"));
+        assert!(code_tab_line(false, false, true).contains("нет «Без папки»"));
+        assert!(!code_tab_line(true, true, true).contains("Памяти"));
+        assert!(code_tab_line(true, true, false).ends_with("без «Инструкций» и «Памяти»"));
     }
 
     #[test]
