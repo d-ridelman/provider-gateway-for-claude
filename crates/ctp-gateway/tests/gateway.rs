@@ -1977,49 +1977,73 @@ async fn when_only_the_reasoning_field_was_tried_and_nothing_helps_the_model_coo
 /// The history after Claude Code's "strip": the old thinking is taken out.
 fn history_without_thinking() -> Value {
     let mut messages = history_with_thinking();
-    messages[1]["content"].as_array_mut().unwrap().remove(0);
+    let removed = messages[1]["content"].as_array_mut().unwrap().remove(0);
+    assert_eq!(removed["type"], "thinking");
     messages
 }
 
+/// The same history with thinking Anthropic encrypted; the OpenAI path drops such a block.
+fn history_with_redacted_thinking() -> Value {
+    let mut messages = history_with_thinking();
+    messages[1]["content"][0] = json!({"type": "redacted_thinking", "data": "opaque"});
+    messages
+}
+
+/// A request of Claude Code with tools and the given history.
+fn ask_with_history(messages: Value) -> Request<Body> {
+    post_messages(json!({
+        "model": "claude-p-00000000", "max_tokens": 32,
+        "tools": [{"name": "read", "description": "r", "input_schema": {"type": "object"}}],
+        "messages": messages
+    }))
+}
+
 #[tokio::test]
-async fn claude_codes_replayed_thinking_probe_costs_the_openai_path_four_calls() {
+async fn claude_codes_replayed_thinking_probe_costs_the_openai_path_one_call_per_retry() {
     // Claude Code 2.1.334 answers a 400 on a history with thinking by sending the same request
-    // again, then one without the old thinking. The first refusal already tried the request
-    // without the field and cooled the model down: the probe adds one call per turn, and every
-    // answer stays Anthropic's invalid_request_error.
-    let upstream = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
-            "error": {"message": "[invalid_request] the request is invalid"}
-        })))
-        .mount(&upstream)
-        .await;
-    let state = state_with(&upstream.uri(), "openai", "broken-x");
-    let ask = |messages: Value| {
-        post_messages(json!({
-            "model": "claude-p-00000000", "max_tokens": 32,
-            "tools": [{"name": "read", "description": "r", "input_schema": {"type": "object"}}],
-            "messages": messages
-        }))
-    };
-    for (turn, messages, calls) in [
-        ("main", history_with_thinking(), 2),
-        ("repeat", history_with_thinking(), 3),
-        ("strip", history_without_thinking(), 4),
+    // again, then one without the old thinking. With plain thinking the first refusal already
+    // tried the request without the field and cooled the model down; redacted thinking never
+    // reaches the provider, so there is nothing to try. Either way the probe adds one call per
+    // turn, and every answer stays Anthropic's invalid_request_error.
+    for (history, calls) in [
+        (history_with_thinking(), [2, 3, 4]),
+        (history_with_redacted_thinking(), [1, 2, 3]),
     ] {
-        let response = app(state.clone()).oneshot(ask(messages)).await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{turn}");
-        assert_eq!(
-            json_body(response).await["error"]["type"],
-            "invalid_request_error",
-            "{turn}"
-        );
-        assert_eq!(
-            upstream.received_requests().await.unwrap().len(),
-            calls,
-            "{turn}"
-        );
+        let upstream = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": {"message": "[invalid_request] the request is invalid"}
+            })))
+            .mount(&upstream)
+            .await;
+        let state = state_with(&upstream.uri(), "openai", "broken-x");
+        let block = history[1]["content"][0]["type"].clone();
+        for ((turn, messages), calls) in [
+            ("main", history.clone()),
+            ("repeat", history.clone()),
+            ("strip", history_without_thinking()),
+        ]
+        .into_iter()
+        .zip(calls)
+        {
+            let response = app(state.clone())
+                .oneshot(ask_with_history(messages))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{block} {turn}");
+            let body = json_body(response).await;
+            assert_eq!(body["type"], "error", "{block} {turn}");
+            assert_eq!(
+                body["error"]["type"], "invalid_request_error",
+                "{block} {turn}"
+            );
+            assert_eq!(
+                upstream.received_requests().await.unwrap().len(),
+                calls,
+                "{block} {turn}"
+            );
+        }
     }
 }
 
@@ -2049,25 +2073,26 @@ async fn claude_codes_replayed_thinking_probe_reaches_an_anthropic_type_provider
         .mount(&upstream)
         .await;
     let state = state_with(&upstream.uri(), "anthropic", "glm-x");
-    for (turn, messages, status) in [
-        ("main", history_with_thinking(), 400),
-        ("repeat", history_with_thinking(), 400),
-        ("strip", history_without_thinking(), 200),
+    for (turn, messages, status, calls) in [
+        ("main", history_with_thinking(), 400, 1),
+        ("repeat", history_with_thinking(), 400, 2),
+        ("strip", history_without_thinking(), 200, 3),
     ] {
         let response = app(state.clone())
-            .oneshot(post_messages(json!({
-                "model": "claude-p-00000000", "max_tokens": 32,
-                "tools": [{"name": "read", "description": "r", "input_schema": {"type": "object"}}],
-                "messages": messages
-            })))
+            .oneshot(ask_with_history(messages))
             .await
             .unwrap();
         assert_eq!(response.status().as_u16(), status, "{turn}");
         if status == 400 {
-            assert_eq!(json_body(response).await, refusal, "{turn}");
+            // The bytes wiremock sent: `set_body_json` writes compact JSON, as `to_string` does.
+            assert_eq!(text_body(response).await, refusal.to_string(), "{turn}");
         }
+        assert_eq!(
+            upstream.received_requests().await.unwrap().len(),
+            calls,
+            "{turn}"
+        );
     }
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
 }
 
 fn chat_ok() -> ResponseTemplate {
@@ -2598,12 +2623,26 @@ async fn a_lasting_400_on_the_openai_path_does_not_move_to_the_backup() {
         .mount(&backup)
         .await;
     let state = pair_state(&primary.uri(), "openai", &backup.uri(), "openai");
-    for turn in ["main", "repeat", "strip"] {
+    for (turn, messages, calls) in [
+        ("main", history_with_thinking(), 2),
+        ("repeat", history_with_thinking(), 3),
+        ("strip", history_without_thinking(), 4),
+    ] {
         let response = app(state.clone())
-            .oneshot(ask("claude-p-00000000"))
+            .oneshot(ask_with_history(messages))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{turn}");
+        assert_eq!(
+            json_body(response).await["error"]["type"],
+            "invalid_request_error",
+            "{turn}"
+        );
+        assert_eq!(
+            primary.received_requests().await.unwrap().len(),
+            calls,
+            "{turn}"
+        );
     }
     assert_eq!(backup.received_requests().await.unwrap().len(), 0);
 }
