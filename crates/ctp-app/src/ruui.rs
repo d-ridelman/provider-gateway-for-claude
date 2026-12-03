@@ -2269,10 +2269,22 @@ pub(crate) mod tests {
         // An open copy keeps running until closed, as with a new main translation.
         fs::write(dir.join("marker"), &plain).unwrap();
         assert!(only_translation_differs(&dir.join("marker"), &other));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_text_table_is_part_of_the_marker() {
+        let dir = temp_dir("marker-texts");
+        let app = dir.join("app-1.0.0");
+        fs::create_dir_all(app.join("resources")).unwrap();
+        fs::write(app.join("claude.exe"), b"exe").unwrap();
+        fs::write(app.join("resources").join("ion-dist.asar"), b"asar").unwrap();
+        let (_, marker) = copy_marker(&app, b"ru", b"").unwrap();
+        fs::write(dir.join("marker"), &marker).unwrap();
         // Другая таблица текстов — другой патч, как новый `PATCH_REV`: копия пересобирается.
         let texts = sha256_hex(CEDAR_TEXTS.as_bytes());
-        assert!(plain.contains(&texts), "{plain}");
-        let new_texts = plain.replace(&texts, &sha256_hex(b"other table"));
+        assert!(marker.contains(&texts), "{marker}");
+        let new_texts = marker.replace(&texts, &sha256_hex(b"other table"));
         assert!(!only_translation_differs(&dir.join("marker"), &new_texts));
         fs::remove_dir_all(&dir).unwrap();
     }
