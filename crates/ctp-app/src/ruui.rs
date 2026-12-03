@@ -338,10 +338,15 @@ pub fn host_cowork_available(app_dir: &Path) -> Result<()> {
     host_cowork_changes(&app_dir.join("resources").join("app.asar")).map(|_| ())
 }
 
-/// Ложатся ли правки «Инструкций» и «Памяти» на `app.asar` этой версии (без записи).
-pub fn cedar_available(app_dir: &Path) -> Result<()> {
-    let asar = app_dir.join("resources").join("app.asar");
-    set_changes(&asar, CEDAR_SET, &cedar_patches()).map(|_| ())
+/// Ложатся ли правки «Инструкций» и «Памяти» на эту версию (без записи). `english` — ещё и
+/// английские подписи (копия без перевода): без подписи Claude прячет строку.
+pub fn cedar_available(app_dir: &Path, english: bool) -> Result<()> {
+    let resources = app_dir.join("resources");
+    set_changes(&resources.join("app.asar"), CEDAR_SET, &cedar_patches())?;
+    if english {
+        english_texts(&resources.join("ion-dist.asar"), &[])?;
+    }
+    Ok(())
 }
 
 const CEDAR_SET: &str = "Instructions and Memory";
@@ -1764,7 +1769,7 @@ mod tests {
             memory.contains(r#"if(!(t.Y8()||await t.X8()))return"#),
             "{memory}"
         );
-        assert!(cedar_available(&dir.join("none")).is_err());
+        assert!(cedar_available(&dir.join("none"), false).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1912,6 +1917,41 @@ mod tests {
         assert!(!exe_text.contains(&ion));
         assert!(exe_text.contains(&header_hash(&copy.join("ion-dist.asar"))));
         assert!(exe_text.contains(&header_hash(&copy.join("app.asar"))));
+        // Самопроверка копии без перевода смотрит и место английских подписей.
+        cedar_available(&app, true).unwrap();
+        sample_asar(&resources.join("ion-dist.asar"));
+        cedar_available(&app, false).unwrap();
+        assert!(cedar_available(&app, true).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn english_texts_land_on_top_of_the_russian_change_to_the_same_bundle() {
+        let dir = temp_dir("cedar-same");
+        let src = dir.join("src.asar");
+        let bundle = [b"var zm=".as_slice(), LOCALES, b";", EN_YO.as_bytes()].concat();
+        let locales: Vec<String> = serde_json::from_slice(LOCALES).unwrap();
+        let mut files = vec![
+            ("index.html".to_string(), b"<html></html>".to_vec()),
+            ("assets/v1/b.js".to_string(), bundle),
+        ];
+        files.extend(
+            locales
+                .iter()
+                .map(|l| (format!("i18n/{l}.json"), br#"{"k":"v"}"#.to_vec())),
+        );
+        write_asar(&src, &files);
+        let changes = ion_changes(&src, &big_translation(), &[]).unwrap();
+        let paths: Vec<_> = changes.iter().map(|(path, _)| path.as_str()).collect();
+        let unique: std::collections::HashSet<_> = paths.iter().collect();
+        assert_eq!(unique.len(), paths.len(), "{paths:?}");
+        let (_, js) = changes
+            .iter()
+            .find(|(path, _)| path == "assets/v1/b.js")
+            .unwrap();
+        let js = String::from_utf8_lossy(js);
+        assert!(js.contains(r#""id-ID","ru"]"#), "{js}");
+        assert!(js.contains("Object.assign(e,{"), "{js}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2274,7 +2314,7 @@ mod tests {
     #[ignore]
     fn cedar_on_real_install() {
         let app = PathBuf::from(std::env::var_os("CTP_RU_APP").expect("CTP_RU_APP"));
-        cedar_available(&app).unwrap();
+        cedar_available(&app, true).unwrap();
         host_cowork_available(&app).unwrap();
         let ion = app.join("resources").join("ion-dist.asar");
         let (path, data) = english_texts(&ion, &[]).unwrap();

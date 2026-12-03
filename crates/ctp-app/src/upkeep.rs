@@ -709,7 +709,7 @@ pub fn check(config: &Config, config_dir: &Path, build_copy: bool) -> Check {
                 );
                 let env = crate::claude::copies_root()
                     .is_ok_and(|root| ruui::env_prelude_ok(&app, &root));
-                let cedar = ruui::cedar_available(&app).is_ok();
+                let cedar = ruui::cedar_available(&app, false).is_ok();
                 check.push_optional(
                     patches.folderless && env && cedar,
                     code_tab_line(patches.folderless, env, cedar),
@@ -720,6 +720,23 @@ pub fn check(config: &Config, config_dir: &Path, build_copy: bool) -> Check {
                 tr!("Русский интерфейс: {exc:#}", "Russian interface: {exc:#}"),
             ),
         }
+    } else {
+        // Копия без перевода: те же правки плюс английские подписи (ADR-026).
+        let cedar = ruui::cedar_available(&app, true).is_ok();
+        check.push_optional(
+            cedar,
+            if cedar {
+                tr!(
+                    "Вкладка Code: «Инструкции» и «Память»",
+                    "Code tab: Instructions and Memory"
+                )
+            } else {
+                tr!(
+                    "Вкладка Code: без «Инструкций» и «Памяти»",
+                    "Code tab: no Instructions and Memory"
+                )
+            },
+        );
     }
     if let Some(copy) = copy {
         match copy {
