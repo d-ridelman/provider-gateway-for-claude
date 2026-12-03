@@ -373,8 +373,7 @@ pub fn refresh_translation(config_dir: &Path, app: &Path, mode: Fetch) -> Result
 
     let mut note = String::new();
     let mut en: Option<HashSet<String>> = None;
-    let due = current.is_none()
-        || (mode != Fetch::Launch && !same_version(&meta.claude_version, &version));
+    let due = translation_due(current.is_none(), &meta, &version, mode);
     if due && skip_after_failure(last_failure.as_ref(), &version, mode) {
         note = tr!(
             " (скачать не вышло, повтор позже)",
@@ -480,7 +479,7 @@ fn refresh_catalog(config_dir: &Path, version: &str, mode: Fetch) {
             .and_then(|raw| serde_json::from_slice(&raw).ok())
             .unwrap_or_default()
     };
-    if same_version(&read_meta().catalog_version, version) {
+    if catalog_is_for(&read_meta(), version) {
         return;
     }
     let mut last_failure = CATALOG_DOWNLOAD.lock().unwrap_or_else(|p| p.into_inner());
@@ -912,6 +911,17 @@ fn translation_is_for(config_dir: &Path, version: &str) -> bool {
         .is_some_and(|meta| same_version(&meta.claude_version, version))
 }
 
+/// Качать ли перевод: файла нет или он для другой версии Claude. Перед «Открыть Claude» —
+/// только когда файла нет.
+fn translation_due(missing: bool, meta: &TranslationMeta, version: &str, mode: Fetch) -> bool {
+    missing || (mode != Fetch::Launch && !same_version(&meta.claude_version, version))
+}
+
+/// Перевод меню усилий уже скачан под эту версию Claude.
+fn catalog_is_for(meta: &TranslationMeta, version: &str) -> bool {
+    same_version(&meta.catalog_version, version)
+}
+
 /// Одна версия Claude из MSIX (`app-18.19841.1.0`) и из Squirrel или портативного
 /// (`app-18.19841.1`): перевод скачивается под версию, а не под способ установки.
 fn same_version(a: &str, b: &str) -> bool {
@@ -1085,6 +1095,42 @@ mod tests {
         assert!(!same_version("app-18.19841.2", "app-18.19841.1"));
         assert!(!same_version("", "app-18.19841.1"));
         assert!(!same_version("app", "app-18.19841.1"));
+    }
+
+    #[test]
+    fn the_msix_label_of_a_translated_version_downloads_nothing() {
+        let meta = |version: &str| TranslationMeta {
+            claude_version: version.to_string(),
+            catalog_version: version.to_string(),
+        };
+        // MSIX (`app-6.1.0.0`) после портативного (`app-6.1.0`): та же версия, качать нечего.
+        assert!(!translation_due(
+            false,
+            &meta("app-6.1.0"),
+            "app-6.1.0.0",
+            Fetch::Watch
+        ));
+        assert!(catalog_is_for(&meta("app-6.1.0"), "app-6.1.0.0"));
+        // Другая версия — качать; перед «Открыть Claude» — только когда файла нет.
+        assert!(translation_due(
+            false,
+            &meta("app-6.0.0"),
+            "app-6.1.0",
+            Fetch::Check
+        ));
+        assert!(!catalog_is_for(&meta("app-6.0.0"), "app-6.1.0"));
+        assert!(!translation_due(
+            false,
+            &meta("app-6.0.0"),
+            "app-6.1.0",
+            Fetch::Launch
+        ));
+        assert!(translation_due(
+            true,
+            &meta("app-6.1.0"),
+            "app-6.1.0",
+            Fetch::Launch
+        ));
     }
 
     /// Фоновая подготовка на настоящем Claude и папке настроек (перевод под версию уже
