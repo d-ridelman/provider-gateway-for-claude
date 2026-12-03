@@ -1181,6 +1181,19 @@ pub fn local_appdata() -> Option<PathBuf> {
     dirs::data_local_dir().or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
 }
 
+/// Строка меню Desktop с окном 1M (`supports1m`, `prefer1m`): `[1m]` или модель без уровней
+/// рассуждения и не Claude. По нему же считается окно сессии для окна сжатия (ADR-025).
+pub(crate) fn desktop_1m(model: &str, openai: bool, supports_1m: bool, has_effort: bool) -> bool {
+    // Claude под чужим ID (`anthropic/claude-…`, `us.anthropic.claude-…`) — тоже Claude.
+    let claude_inside = !openai
+        && ctp_core::alias::strip_1m(model)
+            .to_ascii_lowercase()
+            .contains("claude-");
+    // Окно неизвестно и образца `behavesAs` нет (нет уровней рассуждения) — всё равно
+    // 1M, как у остальных (ADR-005, ADR-011): иначе Desktop взял бы свои 200K.
+    supports_1m || (!has_effort && !claude_inside)
+}
+
 /// Модели для 3p-конфига Claude. С уровнями рассуждения — `behavesAs` и `maxEffort`
 /// (схема `inferenceModels` в Claude 6.6395.0). Основная — `anthropicFamilyTier: sonnet`
 /// и `isFamilyDefault`: по ним Desktop задаёт своим сессиям Code
@@ -1196,11 +1209,12 @@ fn inference_models(
             // endpoint может отдавать и не-Claude (DeepSeek, GLM).
             let own = ctp_core::alias::strip_1m(&model.model).trim().to_string();
             let real_claude = !model.openai && own.starts_with("claude-");
-            // Claude под чужим ID (`anthropic/claude-…`, `us.anthropic.claude-…`) — тоже Claude.
-            let claude_inside = !model.openai && own.to_ascii_lowercase().contains("claude-");
-            // Окно неизвестно и образца `behavesAs` нет (нет уровней рассуждения) — всё равно
-            // 1M, как у остальных (ADR-005, ADR-011): иначе Desktop взял бы свои 200K.
-            let window_1m = model.supports_1m || (model.max_effort.is_none() && !claude_inside);
+            let window_1m = desktop_1m(
+                &model.model,
+                model.openai,
+                model.supports_1m,
+                model.max_effort.is_some(),
+            );
             let mut row = json!({
                 "name": model.alias,
                 "labelOverride": format!(

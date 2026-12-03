@@ -1,6 +1,6 @@
 # ADR-019. Окно сжатия разговора: одна настройка PGC для Desktop и консоли
 
-- Status: Accepted
+- Status: Accepted; база процента, пустое поле и снятие записанного — Superseded by ADR-025
 - Date: 2026-11-26
 
 ## Context

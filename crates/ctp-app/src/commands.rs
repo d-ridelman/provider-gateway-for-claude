@@ -78,7 +78,7 @@ fn save_provider_in(shared: &AppShared, input: SaveProviderInput) -> Result<UiCo
     }
     *config = next;
     // У новой модели появился псевдоним: окно сжатия пишется и ему (ADR-019).
-    crate::compact::sync(&config, None);
+    crate::compact::sync(&config);
     let ui = store::ui_config(&config, &shared.config_dir);
     drop(config);
     runtime::stop(shared);
@@ -154,6 +154,8 @@ fn delete_provider_in(shared: &AppShared, id: &str) -> Result<UiConfig, String> 
     store::save(&shared.config_dir, &next).map_err(|exc| exc.to_string())?;
     *config = next;
     store::delete_key(id);
+    // Ключи окна сжатия его моделей больше не нужны (ADR-025).
+    crate::compact::sync(&config);
     let ui = store::ui_config(&config, &shared.config_dir);
     drop(config);
     runtime::stop(shared);
@@ -215,7 +217,6 @@ pub fn save_settings(
         .code_dir
         .map(|dir| dir.trim().to_string())
         .filter(|dir| !dir.is_empty());
-    let previous_compact = config.compact_window.clone();
     next.compact_window = compact_window;
     next.language = pick(input.language, LANGUAGES);
     next.theme = pick(input.theme, THEMES);
@@ -233,7 +234,7 @@ pub fn save_settings(
     let port_changed = restarts_gateway(port_changed, &config.model_roles, &next.model_roles);
     store::save(&shared.config_dir, &next).map_err(|exc| exc.to_string())?;
     *config = next;
-    crate::compact::sync(&config, previous_compact.as_deref());
+    crate::compact::sync(&config);
     crate::i18n::apply(config.language.as_deref());
     crate::tray::relabel(&app);
     let ui = store::ui_config(&config, &shared.config_dir);
@@ -596,8 +597,9 @@ pub async fn connect_apply(
     .map_err(|exc| exc.to_string())?
 }
 
-/// Окно и предел вывода основной модели из каталога OpenCode. Каталог не загрузился за
-/// CATALOG_GRACE или модели в нём нет — пусто, Claude Code обойдётся прежними значениями.
+/// Окно и предел вывода основной модели: окно — из строки провайдера (ADR-025), остальное и
+/// окно, которого там нет, — из каталога OpenCode. Каталог не загрузился за CATALOG_GRACE или
+/// модели в нём нет — Claude Code обойдётся прежними значениями.
 async fn main_model_limits(config: &Config, status: &UiStatus) -> crate::catalog::Hint {
     let Some(main) = claude::main_model(status, &claude::role_aliases(config)) else {
         return Default::default();
@@ -605,15 +607,18 @@ async fn main_model_limits(config: &Config, status: &UiStatus) -> crate::catalog
     let Some(provider) = config.providers.iter().find(|p| p.id == main.provider_id) else {
         return Default::default();
     };
-    let Ok(Some(catalog)) = tokio::time::timeout(CATALOG_GRACE, crate::catalog::load()).await
-    else {
-        return Default::default();
-    };
     let id = ctp_core::alias::strip_1m(&main.model).trim().to_string();
-    crate::catalog::hints(&catalog, &provider.base_url, std::slice::from_ref(&id))
-        .models
-        .remove(&id)
-        .unwrap_or_default()
+    let mut hint = match tokio::time::timeout(CATALOG_GRACE, crate::catalog::load()).await {
+        Ok(Some(catalog)) => {
+            crate::catalog::hints(&catalog, &provider.base_url, std::slice::from_ref(&id))
+                .models
+                .remove(&id)
+                .unwrap_or_default()
+        }
+        _ => Default::default(),
+    };
+    hint.context = crate::compact::console_window(provider, &main.model, hint.context);
+    hint
 }
 
 #[tauri::command]

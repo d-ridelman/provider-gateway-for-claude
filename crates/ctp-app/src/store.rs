@@ -229,6 +229,11 @@ pub fn clean_endpoint(mut row: ProviderRow) -> Result<ProviderRow, String> {
         .map(|(model, label)| (model.trim().to_string(), label.trim().to_string()))
         .filter(|(model, label)| !label.is_empty() && ids.contains(model))
         .collect();
+    row.windows = std::mem::take(&mut row.windows)
+        .into_iter()
+        .map(|(model, window)| (model.trim().to_string(), window))
+        .filter(|(model, window)| *window > 0 && ids.contains(model))
+        .collect();
     Ok(row)
 }
 
@@ -335,6 +340,7 @@ pub fn ui_config(config: &Config, dir: &Path) -> UiConfig {
             max_effort: row.max_effort.clone(),
             default_effort: row.default_effort.clone(),
             labels: row.labels.clone(),
+            windows: row.windows.clone(),
         })
         .collect();
     UiConfig {
@@ -615,6 +621,35 @@ mod tests {
         // Пустые имена не пишутся в config.json вовсе.
         let json = serde_json::to_value(row()).unwrap();
         assert!(json.get("labels").is_none());
+    }
+
+    #[test]
+    fn model_windows_are_kept_only_for_listed_models_and_reach_the_window() {
+        let mut r = row();
+        r.windows = [
+            (" qwen3:8b ".to_string(), 128_000),
+            ("gone".to_string(), 200_000),
+            ("gpt-5.2".to_string(), 0),
+        ]
+        .into();
+        let cleaned = clean_row(r).unwrap();
+        assert_eq!(
+            cleaned.windows,
+            [("qwen3:8b".to_string(), 128_000)].into(),
+            "ID без [1m], без пустых и чужих"
+        );
+        let config = Config {
+            providers: vec![cleaned],
+            ..Config::default()
+        };
+        let ui = ui_config(&config, std::path::Path::new("."));
+        assert_eq!(ui.providers[0].windows.get("qwen3:8b"), Some(&128_000));
+        assert!(
+            serde_json::to_value(row())
+                .unwrap()
+                .get("windows")
+                .is_none()
+        );
     }
 
     #[test]

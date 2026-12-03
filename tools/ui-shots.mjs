@@ -38,7 +38,7 @@ const STUB = String.raw`
   const alias = (p, m, i) => ({ model: m, alias: "claude-" + p + "-" + (1000 + i), supports1m: m.includes("[1m]"), label: m.replace("[1m]", "") });
   const mk = (id, name, base, models, key = true) => ({
     id, name, kind: "openai", baseUrl: base, models, hasKey: key, needsKey: true,
-    aliases: models.map((m, i) => alias(id, m, i)), maxEffort: "max", defaultEffort: null, labels: {},
+    aliases: models.map((m, i) => alias(id, m, i)), maxEffort: "max", defaultEffort: null, labels: {}, windows: {},
   });
   // docs: neutral demo data for the screenshots in README (no real provider names or addresses).
   const demo = () => {
@@ -59,6 +59,8 @@ const STUB = String.raw`
     mk("together", "Together AI", "https://api.together.xyz/v1", ["moonshotai/kimi-k2.5"]),
     mk("zai", "Z.ai", "https://api.z.ai/api/anthropic", ["glm-5.3"]),
   ];
+  // Model windows (ADR-025): the first two models of the first provider are known, the rest not.
+  if (providers[0]) providers[0].windows = Object.fromEntries(providers[0].models.slice(0, 2).map((m, i) => [m.replace("[1m]", ""), i ? 200000 : 1000000]));
   const models = () => providers.flatMap((p) => p.aliases.map((a) => ({
     alias: a.alias, model: a.model, provider: p.id, supports1m: a.supports1m, maxEffort: "max", openai: true, label: a.label })));
   const items = scenario === "warn" ? [
@@ -327,6 +329,9 @@ const SCREENS = {
   help: "(async () => { document.getElementById('projectBtn').click(); await new Promise((r) => setTimeout(r, 300)); document.querySelector('[data-help=project] .help-btn').click(); })()",
   projectopen: "(async () => { document.getElementById('projectBtn').click(); await new Promise((r) => setTimeout(r, 300)); document.getElementById('projectDirInput').value = 'D:\\\\Projects\\\\my-project'; document.getElementById('projectCheckBtn').click(); await new Promise((r) => setTimeout(r, 300)); document.getElementById('projectConnectBtn').click(); })()",
   // Installing over a regular Claude asks first.
+  // The model windows block of the provider form, open; then a value it cannot read and Save.
+  windows: "(async () => { const b = document.getElementById('windowBox'); b.open = true; b.scrollIntoView({ block: 'center' }); })()",
+  windowsbad: "(async () => { const b = document.getElementById('windowBox'); b.open = true; const i = b.querySelectorAll('input')[2]; i.value = 'about 128'; i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('saveBtn').click(); await new Promise((r) => setTimeout(r, 200)); })()",
   installask: "(async () => { document.getElementById('settingsBtn').click(); await new Promise((r) => setTimeout(r, 400)); document.getElementById('desktopInstallBtn').click(); })()",
 };
 const W = [[1920, 1080], [1280, 800], [900, 700], [1000, 680], [1100, 740]];
@@ -368,6 +373,11 @@ add("stale", "main", [0, 1, 2], ["light", "dark"]);
 add("portable", "settings", [0, 1], ["light", "dark"]);
 add("normal", "downloading", [1], ["light", "dark"], "ru", { settleMs: 900 });
 add("normal", "installask", [1], ["dark"]);
+// Model windows in the provider form: known and unknown, a long ID, an unreadable value.
+add("normal", "windows", [1, 2], ["light", "dark"]);
+add("normal", "windows", [1], ["light"], "en");
+add("long", "windows", [1], ["dark"]);
+add("normal", "windowsbad", [1], ["dark"]);
 add("empty", "settings", [1], ["dark"], "en");
 // Proxy and VPN: off with no core, on with nodes, a policy error, long names, the question, the chip.
 add("normal", "proxy", [1], ["light", "dark"]);

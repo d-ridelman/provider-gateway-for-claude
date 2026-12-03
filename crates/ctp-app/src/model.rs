@@ -180,6 +180,10 @@ pub struct ProviderRow {
     /// Имя модели для меню Claude (ID без `[1m]` → «DeepSeek V4 Pro»), из каталога OpenCode.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
+    /// Окно модели у провайдера в токенах (ID без `[1m]` → окно): из каталога OpenCode или
+    /// руками. От него считается окно сжатия (ADR-025).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub windows: BTreeMap<String, u64>,
 }
 
 fn default_kind() -> String {
@@ -238,6 +242,7 @@ pub struct UiProvider {
     pub max_effort: Option<String>,
     pub default_effort: Option<String>,
     pub labels: BTreeMap<String, String>,
+    pub windows: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]

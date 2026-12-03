@@ -468,6 +468,11 @@ select {
 .alias-row .from { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .alias-row .arrow { color: var(--muted); }
 .alias-row .to { font-family: var(--mono); color: var(--accent-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Model window rows: the ID on the left, a small (26 px) field on the right. */
+.window-hint { display: block; color: var(--muted); font-size: var(--fs-xs); line-height: 16px; margin-bottom: 8px; }
+.window-row .from { flex: 1 1 auto; min-width: 0; font-family: var(--mono); }
+.window-row input { flex: 0 0 auto; width: 96px; padding: 4px 8px; font-size: var(--fs-xs); font-family: var(--mono); }
+.window-row input[aria-invalid="true"] { border-color: var(--stop); }
 /* Save and the unsaved-changes mark stay in view while a long form scrolls; the main button is on the right. */
 .form-actions {
   display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap;

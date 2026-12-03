@@ -46,7 +46,7 @@ const el = Object.fromEntries(
     "statusDot", "statusText", "portLabel", "providerList", "empty", "providerForm", "formTitle",
     "formSubtitle", "formKindBadge", "formKeyBadge", "idInput", "nameInput", "kindInput", "baseInput",
     "keyInput", "keyHint", "clearKeyBtn", "modelsInput", "maxEffortInput", "defaultEffortInput",
-    "aliasBox", "aliasList", "deleteBtn", "formNotice", "settingsPanel", "portInput", "languageInput",
+    "aliasBox", "aliasList", "windowBox", "windowList", "deleteBtn", "formNotice", "settingsPanel", "portInput", "languageInput",
     "claudePathInput", "codeDirInput", "compactWindowInput", "launchCodeBtn", "detectedClaude", "tokenInput", "russianInput",
     "builtinBrowserInput", "artifactsInput", "coworkModeInput", "coworkModeHint",
     "claudeState", "claudeStateText", "langBtn", "themeBtn", "themeInput",
@@ -70,6 +70,8 @@ let picker = [];
 let catalog = { source: null, models: {} };
 // Model names for Claude's menu (ID → "DeepSeek V4 Pro") in the open form.
 let labels = {};
+// Model windows in tokens (ID → 128000): from the catalog or typed; the compaction window counts from them (ADR-025).
+let windows = {};
 // Grows when another provider opens: a late "Load models" answer won't reach a foreign form.
 let formEpoch = 0;
 // The form as rendered: compared with the current one to spot unsaved changes.
@@ -1190,6 +1192,8 @@ function renderForm() {
   // Tall enough for the whole list (4 to 10 lines): no half-cut last line.
   el.modelsInput.rows = Math.min(10, Math.max(4, (provider.models || []).length + 1));
   labels = { ...(provider.labels ?? {}) };
+  windows = { ...(provider.windows ?? {}) };
+  renderWindows();
   el.maxEffortInput.value = provider.maxEffort ?? "";
   el.defaultEffortInput.value = provider.defaultEffort ?? "";
   syncEffort();
@@ -1503,7 +1507,10 @@ function bind() {
   el.fetchModelsBtn.addEventListener("click", fetchModels);
   el.testBtn.addEventListener("click", testProvider);
   el.pickerFilter.addEventListener("input", renderPicker);
-  el.modelsInput.addEventListener("input", renderPicker);
+  el.modelsInput.addEventListener("input", () => {
+    renderWindows();
+    renderPicker();
+  });
   // Address or type changed during "Load models": that answer is about something else now.
   for (const input of [el.baseInput, el.kindInput]) {
     input.addEventListener("input", () => {
@@ -1640,7 +1647,60 @@ function formProvider() {
     maxEffort: el.maxEffortInput.value || null,
     defaultEffort: el.defaultEffortInput.value || null,
     labels: Object.fromEntries(Object.entries(labels).filter(([id]) => ids.has(id))),
+    windows: Object.fromEntries(Object.entries(windows).filter(([id, tokens]) => ids.has(id) && tokens > 0)),
   };
+}
+
+// "128k", "200000", "1m" → tokens; empty → null (unknown); anything else → NaN.
+function parseWindow(text) {
+  const match = text.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*([km]?)$/);
+  if (!text.trim()) return null;
+  if (!match) return NaN;
+  const tokens = Math.round(Number(match[1]) * ({ k: 1e3, m: 1e6 }[match[2]] ?? 1));
+  return tokens >= 1000 && tokens <= 10_000_000 ? tokens : NaN;
+}
+
+function formatWindow(tokens) {
+  if (tokens % 1_000_000 === 0) return `${tokens / 1_000_000}m`;
+  if (tokens % 1000 === 0) return `${tokens / 1000}k`;
+  return String(tokens);
+}
+
+// One row per model of the form: its window, typed or from the catalog.
+function renderWindows() {
+  const models = formModels();
+  const ids = [...new Set(models.map(bareId))];
+  el.windowBox.classList.toggle("hidden", !ids.length);
+  const known = ids.filter((id) => windows[id] > 0).length;
+  $("windowSummary").textContent = t("form.windows", { known, total: ids.length });
+  el.windowList.replaceChildren();
+  for (const id of ids) {
+    const row = document.createElement("label");
+    row.className = "alias-row window-row";
+    const name = document.createElement("span");
+    name.className = "from";
+    name.textContent = id;
+    name.title = id;
+    const input = document.createElement("input");
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.value = windows[id] > 0 ? formatWindow(windows[id]) : "";
+    const oneM = models.some((m) => bareId(m) === id && /\[1m\]$/i.test(m));
+    input.placeholder = oneM ? "1m" : t("form.windowUnknown");
+    input.setAttribute("aria-label", t("form.windowAria", { model: id }));
+    input.addEventListener("input", () => {
+      const tokens = parseWindow(input.value);
+      input.setAttribute("aria-invalid", String(Number.isNaN(tokens)));
+      if (tokens > 0) windows[id] = tokens;
+      else delete windows[id];
+      $("windowSummary").textContent = t("form.windows", {
+        known: ids.filter((other) => windows[other] > 0).length,
+        total: ids.length,
+      });
+    });
+    row.append(name, input);
+    el.windowList.append(row);
+  }
 }
 
 // Key for probes: from the field; null — the saved one; "" — no key ("Remove key").
@@ -1688,8 +1748,11 @@ async function fetchModels() {
       for (const id of formModels().map(bareId)) {
         const name = hintFor(id)?.name;
         if (name && !Object.hasOwn(labels, id)) labels[id] = name;
+        const context = hintFor(id)?.context;
+        if (context > 0 && !Object.hasOwn(windows, id)) windows[id] = context;
       }
       el.pickerFilter.value = "";
+      renderWindows();
       renderPicker();
       renderNotice();
       if (picker.length) el.pickerBox.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -1740,6 +1803,7 @@ function toggleModel(id) {
     // From the catalog: 1M context, a name for Claude's menu and levels if none are set yet.
     models.push(hint?.context >= 1_000_000 ? `${id}[1m]` : id);
     if (hint?.name) labels[id] = hint.name;
+    if (hint?.context > 0 && !Object.hasOwn(windows, id)) windows[id] = hint.context;
     if (hint?.efforts?.length && !el.maxEffortInput.value) {
       el.maxEffortInput.value = hint.efforts[hint.efforts.length - 1];
       syncEffort();
@@ -1748,6 +1812,7 @@ function toggleModel(id) {
     }
   }
   el.modelsInput.value = models.join("\n");
+  renderWindows();
   renderPicker();
   renderNotice();
 }
@@ -1808,6 +1873,13 @@ async function saveProvider(event) {
 }
 
 async function saveProviderOnce() {
+  const bad = el.windowList.querySelector('[aria-invalid="true"]');
+  if (bad) {
+    el.windowBox.open = true;
+    bad.focus();
+    toast(t("toast.windowBad"), "error");
+    return;
+  }
   const provider = formProvider();
   const apiKey = el.keyInput.value.trim();
   const input = { provider, originalId: state.originalId, apiKey: apiKey || null, clearKey: state.clearKey };

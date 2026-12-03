@@ -47,9 +47,10 @@
 | [016](016-smart-setup.md) | Проверки проекта отбирает код; шаг с моделью по замеру не включён | Accepted |
 | [017](017-disconnect-project.md) | Одна страница «Проекты»: подключить, посмотреть, отключить с планом | Accepted |
 | [018](018-cowork-on-host-without-msix.md) | Cowork в 3p: host-loop без MSIX; VM — отдельным режимом | Accepted |
-| [019](019-compact-window.md) | Окно сжатия: одна настройка PGC для Desktop и консоли | Accepted |
+| [019](019-compact-window.md) | Окно сжатия: одна настройка PGC для Desktop и консоли | Accepted, частично заменён ADR-025 |
 | [020](020-chat-surface-first.md) | Окно PGC открывается в Chat, а не в Code | Accepted |
 | [021](021-msix-as-claude-source.md) | Копия Claude собирается из MSIX-пакета, когда Squirrel-папки нет | Accepted |
 | [022](022-claude-signature-ca-pin.md) | Подпись скачиваемого Claude: CN и отпечаток удостоверяющего центра | Accepted |
 | [023](023-backup-model.md) | Запасная модель: отказ провайдера не останавливает сессию | Accepted |
 | [024](024-agent-kit-language.md) | Язык agent-kit: заготовки и задания модели — как у окна PGC | Accepted |
+| [025](025-compact-from-model-window.md) | Окно сжатия считается от окна модели, пусто — окно модели, если оно меньше | Accepted |
