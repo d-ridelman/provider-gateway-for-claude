@@ -226,12 +226,18 @@ fn ledger_path() -> Option<PathBuf> {
     )
 }
 
-/// Общий `settings.json` Claude Code; изолированный запуск его не трогает.
-pub fn sync(config: &Config) {
-    if crate::codemodel::isolated() {
-        return;
+/// Настоящие `settings.json` и журнал. Изолированный запуск и тесты их не трогают: тесты
+/// команд сохраняют провайдеров, а `CLAUDE_GATEWAY_HOME` ставят не все и не всегда.
+fn targets() -> Option<(PathBuf, PathBuf)> {
+    if cfg!(test) || crate::codemodel::isolated() {
+        return None;
     }
-    let (Some(path), Some(ledger)) = (crate::codemodel::user_settings(), ledger_path()) else {
+    Some((crate::codemodel::user_settings()?, ledger_path()?))
+}
+
+/// Общий `settings.json` Claude Code.
+pub fn sync(config: &Config) {
+    let Some((path, ledger)) = targets() else {
         return;
     };
     match sync_at(&path, &ledger, config) {
@@ -304,6 +310,12 @@ mod tests {
         crate::store::alias_rows(&config.providers[provider])[row]
             .alias
             .clone()
+    }
+
+    #[test]
+    fn tests_never_reach_the_real_settings() {
+        // Тесты `commands` сохраняют провайдеров, а это `sync`.
+        assert!(targets().is_none());
     }
 
     #[test]
@@ -382,7 +394,11 @@ mod tests {
     #[test]
     fn an_empty_field_writes_a_known_smaller_window_to_the_whole_provider() {
         let mut small = provider("opencode", &["glm-5.3", "kimi-k3[1m]"]);
-        small.windows = [("glm-5.3".to_string(), 128_000)].into();
+        small.windows = [
+            ("glm-5.3".to_string(), 128_000),
+            ("kimi-k3".to_string(), 256_000),
+        ]
+        .into();
         let other = provider("deepseek", &["deepseek-v4"]);
         let s = setup(None, vec![small, other]);
         assert!(s.sync());
