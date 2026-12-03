@@ -1,8 +1,8 @@
 //! Окно сжатия разговора (ADR-019): одно поле PGC для Desktop и консоли.
 //!
 //! Консоль получает `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Сессии Desktop читают
-//! `modelSettings` общего `settings.json`; Claude Code 2.1.330 для модели с `[1m]` читает
-//! ключ с `[1m]`, а `/autocompact` пишет без него, поэтому PGC пишет оба ключа.
+//! `modelSettings` общего `settings.json`; Claude Code (2.1.330–2.1.334) для модели с `[1m]`
+//! читает только ключ с `[1m]`, а `/autocompact` пишет без него, поэтому PGC пишет оба ключа.
 
 use crate::model::Config;
 use serde_json::{Map, Value};
@@ -213,7 +213,7 @@ mod tests {
         .unwrap();
         assert!(sync_at(&path, &config, None).unwrap());
         let after = read(&path);
-        // Ключ с `[1m]` — тот, что Claude Code 2.1.330 читает у модели с `[1m]`.
+        // Ключ с `[1m]` — тот, что Claude Code 2.1.330–2.1.334 читает у модели с `[1m]`.
         assert_eq!(
             after["modelSettings"][format!("{alias}[1m]")]["autoCompactWindow"],
             400_000
