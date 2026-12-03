@@ -118,7 +118,7 @@ const CEDAR_PATCHES: [(&str, &str, &str); 5] = [
 const EN_DEFAULTS: &str = r#"(\{let\{defaultMessage:[\w$]+\}=[\w$]+\[[\w$]+\]\.props;typeof [\w$]+=="string"&&\([\w$]+\[[\w$]+\([\w$]+\)\]=[\w$]+\)\})return ([\w$]+)=Object\.freeze\(([\w$]+)\)"#;
 
 /// Свои тексты закрытых подписей панелей (ADR-026): в 1p их присылает сервер Anthropic.
-/// Правка таблицы — тоже правка патча: `PATCH_REV` + 1, иначе готовые копии её не получат.
+/// Хеш таблицы — в метке копии (`copy_marker`).
 const CEDAR_TEXTS: &str = include_str!("cedar-texts.json");
 
 /// Закрытые тексты: ключ каталога `secret:<id>` → (ru, en).
@@ -989,6 +989,8 @@ fn copy_marker(app_dir: &Path, ru_json: &[u8], catalog: &[u8]) -> Result<(String
     let version = version_folder(app_dir)?;
     let marker = json!({
         "rev": PATCH_REV,
+        // Таблица текстов — часть патча: её правка пересобирает копии без `PATCH_REV` + 1.
+        "texts": sha256_hex(CEDAR_TEXTS.as_bytes()),
         "exe": stamp(&app_dir.join("claude.exe"))?,
         "asar": stamp(&app_dir.join("resources").join("ion-dist.asar"))?,
         // Скачанный перевод меню — в той же метке перевода: открытая копия при его смене
@@ -2267,6 +2269,11 @@ pub(crate) mod tests {
         // An open copy keeps running until closed, as with a new main translation.
         fs::write(dir.join("marker"), &plain).unwrap();
         assert!(only_translation_differs(&dir.join("marker"), &other));
+        // Другая таблица текстов — другой патч, как новый `PATCH_REV`: копия пересобирается.
+        let texts = sha256_hex(CEDAR_TEXTS.as_bytes());
+        assert!(plain.contains(&texts), "{plain}");
+        let new_texts = plain.replace(&texts, &sha256_hex(b"other table"));
+        assert!(!only_translation_differs(&dir.join("marker"), &new_texts));
         fs::remove_dir_all(&dir).unwrap();
     }
 

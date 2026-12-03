@@ -1376,10 +1376,22 @@ mod tests {
         let started = std::time::Instant::now();
         let second = check(&config, &dir, false);
         println!("повторно за {:?}", started.elapsed());
+        // Копия без перевода: своя строка вкладки Code (ADR-026).
+        let plain = Config {
+            russian_ui: false,
+            ..config
+        };
+        let started = std::time::Instant::now();
+        let third = check(&plain, &dir, false);
+        println!("без перевода за {:?}", started.elapsed());
+        for item in &third.items {
+            println!("  {} {}", if item.ok { "ok " } else { "ERR" }, item.text);
+        }
         // Папку убираем до проверок: упавший assert не должен её оставлять.
         fs::remove_dir_all(&dir).unwrap();
         assert!(first.items.iter().all(|i| i.ok), "{:?}", first.items);
         assert!(second.items.iter().all(|i| i.ok));
+        assert!(third.items.iter().all(|i| i.ok), "{:?}", third.items);
     }
 
     /// На установленном Claude правило совпадает с вшитым:
