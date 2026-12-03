@@ -721,22 +721,8 @@ pub fn check(config: &Config, config_dir: &Path, build_copy: bool) -> Check {
             ),
         }
     } else {
-        // Копия без перевода: те же правки плюс английские подписи (ADR-026).
-        let cedar = ruui::cedar_available(&app, true).is_ok();
-        check.push_optional(
-            cedar,
-            if cedar {
-                tr!(
-                    "Вкладка Code: «Инструкции» и «Память»",
-                    "Code tab: Instructions and Memory"
-                )
-            } else {
-                tr!(
-                    "Вкладка Code: без «Инструкций» и «Памяти»",
-                    "Code tab: no Instructions and Memory"
-                )
-            },
-        );
+        let (cedar, line) = plain_code_tab_line(&app);
+        check.push_optional(cedar, line);
     }
     if let Some(copy) = copy {
         match copy {
@@ -1013,6 +999,23 @@ fn code_tab_line(folderless: bool, env: bool, cedar: bool) -> String {
             "; no Instructions and Memory"
         )
     }
+}
+
+/// Строка вкладки Code копии без перевода: правки плюс английские подписи (ADR-026).
+fn plain_code_tab_line(app: &Path) -> (bool, String) {
+    let cedar = ruui::cedar_available(app, true).is_ok();
+    let line = if cedar {
+        tr!(
+            "Вкладка Code: «Инструкции» и «Память»",
+            "Code tab: Instructions and Memory"
+        )
+    } else {
+        tr!(
+            "Вкладка Code: без «Инструкций» и «Памяти»",
+            "Code tab: no Instructions and Memory"
+        )
+    };
+    (cedar, line)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -1293,6 +1296,21 @@ mod tests {
         assert!(code_tab_line(false, false, true).contains("нет «Без папки»"));
         assert!(!code_tab_line(true, true, true).contains("Памяти"));
         assert!(code_tab_line(true, true, false).ends_with("без «Инструкций» и «Памяти»"));
+    }
+
+    #[test]
+    fn the_copy_without_translation_needs_the_english_labels_too() {
+        let dir = temp_dir("plain-line");
+        let (ok, line) = plain_code_tab_line(&crate::ruui::tests::cedar_app(&dir, true));
+        assert!(ok && line.ends_with("«Инструкции» и «Память»"), "{line}");
+        // Правки ложатся, а места подписей нет: без подписи Claude прячет строку.
+        let app = crate::ruui::tests::cedar_app(&dir.join("no-en"), false);
+        let (ok, line) = plain_code_tab_line(&app);
+        assert!(
+            !ok && line.ends_with("без «Инструкций» и «Памяти»"),
+            "{line}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1538,7 +1538,7 @@ pub mod registry {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// На своём временном ключе в HKCU: удалённый целиком ключ возвращается, а значение,
@@ -1884,21 +1884,8 @@ mod tests {
     #[test]
     fn a_copy_without_translation_gets_english_texts_and_the_new_hash() {
         let dir = temp_dir("cedar-plain");
-        let app = dir.join("install").join("app-9.9.9");
+        let app = cedar_app(&dir, true);
         let resources = app.join("resources");
-        fs::create_dir_all(&resources).unwrap();
-        sample_asar_full(&resources.join("ion-dist.asar"), LOCALES, EN_YO.as_bytes());
-        write_asar(
-            &resources.join("app.asar"),
-            &[
-                (
-                    "package.json".into(),
-                    br#"{"main":".vite/build/index.pre.js"}"#.to_vec(),
-                ),
-                (".vite/build/index.pre.js".into(), CEDAR_CODE.into()),
-                (".vite/build/index.chunk-mem.js".into(), CEDAR_CODE_2.into()),
-            ],
-        );
         let ion = header_hash(&resources.join("ion-dist.asar"));
         let app_hash = header_hash(&resources.join("app.asar"));
         fs::write(app.join("claude.exe"), format!("MZ{ion}MZ{app_hash}MZ")).unwrap();
@@ -1919,10 +1906,36 @@ mod tests {
         assert!(exe_text.contains(&header_hash(&copy.join("app.asar"))));
         // Самопроверка копии без перевода смотрит и место английских подписей.
         cedar_available(&app, true).unwrap();
-        sample_asar(&resources.join("ion-dist.asar"));
+        let app = cedar_app(&dir.join("no-en"), false);
         cedar_available(&app, false).unwrap();
         assert!(cedar_available(&app, true).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Папка версии Claude с местами «Инструкций» в `app.asar`; `english` — и с местом
+    /// английских подписей в `ion-dist.asar`.
+    pub(crate) fn cedar_app(dir: &Path, english: bool) -> PathBuf {
+        let app = dir.join("install").join("app-9.9.9");
+        let resources = app.join("resources");
+        fs::create_dir_all(&resources).unwrap();
+        let b_js = if english {
+            EN_YO.as_bytes()
+        } else {
+            b"console.log(1)".as_slice()
+        };
+        sample_asar_full(&resources.join("ion-dist.asar"), LOCALES, b_js);
+        write_asar(
+            &resources.join("app.asar"),
+            &[
+                (
+                    "package.json".into(),
+                    br#"{"main":".vite/build/index.pre.js"}"#.to_vec(),
+                ),
+                (".vite/build/index.pre.js".into(), CEDAR_CODE.into()),
+                (".vite/build/index.chunk-mem.js".into(), CEDAR_CODE_2.into()),
+            ],
+        );
+        app
     }
 
     #[test]
