@@ -1549,7 +1549,12 @@ async fn a_ladder_that_helps_nothing_cools_down_and_forgets_nothing() {
 #[tokio::test]
 async fn provider_errors_keep_their_kind_for_claude_code() {
     // (provider status, status Claude gets, kind): 503 is Anthropic's 529, money is 402.
+    // A plain 413 stays request_too_large: Claude Code 2.1.334 compacts only on an overflow
+    // wording, which becomes a 400 "prompt is too long" without that word.
     for (status, sent, kind) in [
+        (400, 400, "invalid_request_error"),
+        (413, 413, "request_too_large"),
+        (422, 422, "invalid_request_error"),
         (401, 401, "authentication_error"),
         (402, 402, "billing_error"),
         (403, 403, "permission_error"),
@@ -1966,6 +1971,102 @@ async fn when_only_the_reasoning_field_was_tried_and_nothing_helps_the_model_coo
     let second = app(state.clone()).oneshot(ask()).await.unwrap();
     assert_eq!(second.status(), StatusCode::BAD_REQUEST);
     // Cooled down: one request, no ladder.
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
+}
+
+/// The history after Claude Code's "strip": the old thinking is taken out.
+fn history_without_thinking() -> Value {
+    let mut messages = history_with_thinking();
+    messages[1]["content"].as_array_mut().unwrap().remove(0);
+    messages
+}
+
+#[tokio::test]
+async fn claude_codes_replayed_thinking_probe_costs_the_openai_path_four_calls() {
+    // Claude Code 2.1.334 answers a 400 on a history with thinking by sending the same request
+    // again, then one without the old thinking. The first refusal already tried the request
+    // without the field and cooled the model down: the probe adds one call per turn, and every
+    // answer stays Anthropic's invalid_request_error.
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": {"message": "[invalid_request] the request is invalid"}
+        })))
+        .mount(&upstream)
+        .await;
+    let state = state_with(&upstream.uri(), "openai", "broken-x");
+    let ask = |messages: Value| {
+        post_messages(json!({
+            "model": "claude-p-00000000", "max_tokens": 32,
+            "tools": [{"name": "read", "description": "r", "input_schema": {"type": "object"}}],
+            "messages": messages
+        }))
+    };
+    for (turn, messages, calls) in [
+        ("main", history_with_thinking(), 2),
+        ("repeat", history_with_thinking(), 3),
+        ("strip", history_without_thinking(), 4),
+    ] {
+        let response = app(state.clone()).oneshot(ask(messages)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{turn}");
+        assert_eq!(
+            json_body(response).await["error"]["type"],
+            "invalid_request_error",
+            "{turn}"
+        );
+        assert_eq!(
+            upstream.received_requests().await.unwrap().len(),
+            calls,
+            "{turn}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn claude_codes_replayed_thinking_probe_reaches_an_anthropic_type_provider_as_is() {
+    // A provider that refuses thinking it did not sign. Each refusal goes back untouched, so
+    // Claude Code's probe drops the old thinking and gets its answer: three calls, none added.
+    let upstream = MockServer::start().await;
+    // `request_id` is the provider's own: a refusal rebuilt by the gateway would not have it.
+    let refusal = json!({"type": "error", "error": {
+        "type": "invalid_request_error",
+        "message": "messages.1.content.0: invalid signature in thinking block"
+    }, "request_id": "req_provider_1"});
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(wiremock::matchers::body_string_contains(
+            "\"type\":\"thinking\"",
+        ))
+        .respond_with(ResponseTemplate::new(400).set_body_json(refusal.clone()))
+        .with_priority(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(anthropic_reply("ok"))
+        .with_priority(10)
+        .mount(&upstream)
+        .await;
+    let state = state_with(&upstream.uri(), "anthropic", "glm-x");
+    for (turn, messages, status) in [
+        ("main", history_with_thinking(), 400),
+        ("repeat", history_with_thinking(), 400),
+        ("strip", history_without_thinking(), 200),
+    ] {
+        let response = app(state.clone())
+            .oneshot(post_messages(json!({
+                "model": "claude-p-00000000", "max_tokens": 32,
+                "tools": [{"name": "read", "description": "r", "input_schema": {"type": "object"}}],
+                "messages": messages
+            })))
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), status, "{turn}");
+        if status == 400 {
+            assert_eq!(json_body(response).await, refusal, "{turn}");
+        }
+    }
     assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
 }
 
@@ -2477,6 +2578,34 @@ async fn request_errors_do_not_move_to_the_backup() {
             "status {status}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_lasting_400_on_the_openai_path_does_not_move_to_the_backup() {
+    // The ladder and Claude Code's probe of a refused turn stay with the main model: a request
+    // error is not the provider being down (ADR-023).
+    let primary = MockServer::start().await;
+    let backup = MockServer::start().await;
+    mount_failure(
+        &primary,
+        "openai",
+        400,
+        json!({"error": {"message": "[invalid_request] the request is invalid"}}),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .respond_with(chat_reply("must not happen"))
+        .mount(&backup)
+        .await;
+    let state = pair_state(&primary.uri(), "openai", &backup.uri(), "openai");
+    for turn in ["main", "repeat", "strip"] {
+        let response = app(state.clone())
+            .oneshot(ask("claude-p-00000000"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{turn}");
+    }
+    assert_eq!(backup.received_requests().await.unwrap().len(), 0);
 }
 
 #[tokio::test]
