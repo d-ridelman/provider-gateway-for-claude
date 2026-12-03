@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- **The compaction window field, rechecked on Claude Desktop 18.19841.1 with Claude Code 2.1.334.** Left empty, Desktop sessions of a model with `[1m]` get the whole 1M window as their compaction window: the lower "auto" window that Claude Code 2.1.334 brings did not show up in them. In those sessions `/autocompact` does not change the window, and the README now says to use the field instead. A value in the field reaches both Desktop and the console; in the console `/config` shows that the window comes from the variable PGC sets. Known gap: for a model row without `[1m]` that has reasoning levels, Claude Code takes a 1M window, while a percentage in the field is still counted from 200K (ADR-019, addendum of 2026-12-03).
+
 ### Fixed
 
 - **An MSIX and a portable install of the same Claude version now count as one version for the Russian translation.** MSIX names a version `18.19841.1.0`, the portable and Squirrel installs `18.19841.1`. After a switch between them, PGC took the translation for another version: it downloaded it again at the next checks until a download succeeded, and the Russian copy was not prepared in the background meanwhile. The log now also records how a translation update ended, with the built-in browser's error when claude.ai refuses curl.
