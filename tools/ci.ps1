@@ -43,6 +43,8 @@ function Invoke-Step([string]$Name, [scriptblock]$Command) {
 }
 
 Invoke-Step 'translations' { node tools/check_i18n.js }
+# Its own process (it exits on a skip), the same PowerShell as this script.
+Invoke-Step 'installer hook' { & (Get-Process -Id $PID).Path -NoProfile -File tools/installer-hook-test.ps1 }
 Invoke-Step 'format' { cargo fmt --all --check }
 Invoke-Step 'clippy' { cargo clippy --workspace --all-targets --locked -- -D warnings }
 Invoke-Step 'tests' { cargo test --workspace --locked }

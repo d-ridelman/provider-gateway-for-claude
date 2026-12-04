@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- **After an update the PGC button on the taskbar shows the new icon at once.** When PGC was started from its shortcut, Windows kept drawing the old icon on the button until a restart: the taskbar caches a shortcut's icon by the icon's file path, and an update rewrites the exe at the same path. The installer now puts the icon of each version into its own file, `icon-<version>.ico` next to `provider-gateway.exe`, points the Start menu, desktop and taskbar-pinned shortcuts of PGC at it and deletes the files of older versions. A button stuck with an old icon is fixed by the first update with this change. Through the shortcut the button now takes the 48 px frame at 125% scale. A custom icon set on a PGC shortcut is replaced by the update, and a copy of the shortcut kept elsewhere loses its icon after the next update; create it again (ADR-028).
+
 ## [0.2.7] - 2026-12-04
 
 ### Added
