@@ -13,7 +13,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- **The PGC button on the taskbar now shows the big mark.** Windows takes the taskbar icon of an installed PGC through its shortcut, at 32 px times the screen scale: 40 px at 125%, 48 at 150%, 64 at 200%. From 40 px up the icon had the small framed mark of the large sizes, about half the button. The big mark without the frame now goes up to 64 px, so medium icons on the desktop and in Explorer show it too; 128 px and up keep the framed one.
+- **The PGC button on the taskbar now shows the big mark.** On a scaled screen Windows takes the taskbar icon of an installed PGC above 32 px: through its shortcut at 125% it took the 48 px frame. From 40 px up the icon had the small framed mark of the large sizes, about half the button. The big mark without the frame now goes up to 64 px, so medium icons on the desktop and in Explorer show it too; 128 px and up keep the framed one. After the update Windows may keep showing the old button until it refreshes its icon cache.
 
 ## [0.2.6] - 2026-12-03
 

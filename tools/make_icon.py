@@ -8,8 +8,8 @@ amber, and not used inside the window (there the mark takes the accent).
 Every ICO frame is drawn at its own size (4x supersampled), not shrunk from one big image:
 128 px and up get the full icon (the mark in its frame, scaled 0.75 with an offset of 8, as the
 brand's app icon); 64 px and below get a bolder mark without the frame and a hairline rim, so the
-tile does not vanish on a dark taskbar. The taskbar takes the 32 px x DPI frame through the
-shortcut (40 at 125 %, 48 at 150 %, 64 at 200 %), and the framed mark there is half the tile.
+tile does not vanish on a dark taskbar. On a scaled screen the taskbar takes a frame above 32 px
+(through the shortcut it took 48 px at 125 %), and the framed mark there is half the tile.
 
 Usage: python tools/make_icon.py <out-dir>
 Writes icon.ico (16-256 px), icon.png (512 px) and tray.png (32 px, the tray's own small icon:
