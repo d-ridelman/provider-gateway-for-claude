@@ -4,9 +4,25 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-04
+
+### Added
+
+- **Request fields per model.** The provider form has a new **Request fields** block: a JSON object per model that goes into the body of every request to that model. It pins one OpenRouter model to an endpoint and tier, for example `{"provider":{"only":["primeintellect/flex"]},"service_tier":"flex"}`, without touching the other models of the provider. The fields go on both the OpenAI and the Anthropic path, over the provider's own `extra_body`; the simplification ladder does not take them out, and **Check** sends them too. Keys the gateway builds the request with (`model`, `messages`, `system`, `stream`, `tools`) are refused on save, and by the standalone gateway, whose providers file takes the same as `model_extra_body` (ADR-029). Text that is not a JSON object, in this block or in the model windows, stays in its field through edits of the model list, Load models and Check, and keeps blocking Save.
+- **Templates for OpenRouter and OpenCode Zen through their Anthropic API, and for Ollama Cloud.**
+
+### Changed
+
+- **OpenCode and OpenRouter get their own defaults by address.** For `opencode.ai` the gateway asks for usage in the stream (`stream_options.include_usage`): Claude Code sees the provider's token counts and cached tokens instead of the gateway's estimate. For `openrouter.ai` it sends Claude Code's session ID as `x-session-id`, so OpenRouter keeps a conversation on one provider and its cache, and the app attribution headers `HTTP-Referer` and `X-OpenRouter-Title`. Your own `include_usage`, `session_header` or headers win; an empty header value turns one off, on both paths and in Load models (ADR-030).
+- **Load models hides what Claude cannot talk to**: embedding, image, video, audio and `decision` models, and the free OpenCode Zen models, which OpenCode serves only to its own app and answers PGC with 403. The message says how many were hidden and why. On OpenCode Go zero-priced subscription models stay (ADR-030).
+
 ### Fixed
 
-- **After an update the PGC button on the taskbar shows the new icon at once.** When PGC was started from its shortcut, Windows kept drawing the old icon on the button until a restart: the taskbar caches a shortcut's icon by the icon's file path, and an update rewrites the exe at the same path. The installer now puts the icon of each version into its own file, `icon-<version>.ico` next to `provider-gateway.exe`, points the Start menu, desktop and taskbar-pinned shortcuts of PGC at it and deletes the files of older versions. A button stuck with an old icon is fixed by the first update with this change. Through the shortcut the button now takes the 48 px frame at 125% scale. A custom icon set on a PGC shortcut is replaced by the update, and a copy of the shortcut kept elsewhere loses its icon after the next update; create it again (ADR-028).
+- **A local Ollama no longer cuts long conversations silently.** Without a GPU, and up to 24 GiB of VRAM, Ollama gives a model a 4096-token window and drops the start of a longer prompt, answering 200: the model lost the system prompt and the task, and Claude Code never learned. The gateway now asks a local provider for `/api/ps` and, when the model is loaded, does not send a request longer than its window: Claude Code gets Anthropic's "prompt is too long" and compacts the conversation. Raise the window in Ollama's settings (Context length or `OLLAMA_CONTEXT_LENGTH`) for Claude Code to work. The window is remembered after Ollama unloads an idle model and while Ollama is too busy to answer, and read again before a refusal, so a window you just raised counts at once. A local Ollama as the backup model that is too small for the request counts as a failed backup: Claude Code gets the main model's error, not a compaction. **Check** on a local Ollama reads the loaded model's window and fills it into the form. A model Ollama has not loaded yet is not checked on its first request (ADR-030).
+- **Errors of Ollama, OpenRouter and OpenCode reach Claude Code in Anthropic's words.** Ollama's overflow wordings, local and cloud, and OpenRouter's `metadata.error_type` become "prompt is too long" with the numbers, so Claude Code compacts. An error OpenRouter sends inside a 200 answer keeps its status: a 429 stays a rate limit and a 402 a billing error, not a 502. OpenCode's limit codes (`GoUsageLimitError`, `BudgetLimitError`, `FreeUsageLimitError`, `CreditLimitExceeded`, `usage_not_included`) become a billing error that Claude shows at once instead of retrying; OpenRouter's 402 for its in-flight budget is a rate limit. A cloud model of a local Ollama without sign-in says to run `ollama signin`, and a model without tools no longer climbs the simplification ladder.
+- **A 413 for a body with pictures, and OpenRouter's 404 "No endpoints found that support image input", retry the request without pictures**, and only that. A 413 is about the size of the body, so the model does not learn to lose its pictures from it.
+- **A network failure names its cause** (connection refused, certificate) instead of "error sending request"; for a local Ollama on its default port it says to start Ollama.
+- **After an update the PGC button on the taskbar shows the new icon at once.** When PGC was started from its shortcut, Windows kept drawing the old icon on the button, so after 0.2.7 the button still had the small mark: the taskbar caches a shortcut's icon by the icon's file path, and an update rewrites the exe at the same path. The installer now puts the icon of each version into its own file, `icon-<version>.ico` next to `provider-gateway.exe`, points the Start menu, desktop and taskbar-pinned shortcuts of PGC at it and deletes the files of older versions. A button stuck with an old icon is fixed by the first update with this change. Through the shortcut the button now takes the 48 px frame at 125% scale. A custom icon set on a PGC shortcut is replaced by the update, and a copy of the shortcut kept elsewhere loses its icon after the next update; create it again (ADR-028).
 
 ## [0.2.7] - 2026-12-04
 
@@ -17,7 +33,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- **The PGC button on the taskbar now shows the big mark.** On a scaled screen Windows takes the taskbar icon of an installed PGC above 32 px: at 125% it is the 40 px frame. From 40 px up the icon had the small framed mark of the large sizes, about half the button. The big mark without the frame now goes up to 64 px, so medium icons on the desktop and in Explorer show it too; 128 px and up keep the framed one. After the update Windows may keep showing the old button until it refreshes its icon cache.
+- **PGC's icon now shows the big mark at taskbar sizes.** On a scaled screen Windows takes the taskbar icon of an installed PGC above 32 px: at 125% it is the 40 px frame. From 40 px up the icon had the small framed mark of the large sizes, about half the button. The big mark without the frame now goes up to 64 px, so medium icons on the desktop and in Explorer show it too; 128 px and up keep the framed one. The button of a PGC started from its shortcut kept the old icon after this update; 0.2.8 fixes that.
 
 ## [0.2.6] - 2026-12-03
 
@@ -262,7 +278,8 @@ The first public release.
 - Updates from GitHub Releases, verified with the signing key built into the app.
 - Provider keys in Windows Credential Manager; the gateway requires a local token.
 
-[Unreleased]: https://github.com/d-ridelman/provider-gateway-for-claude/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/d-ridelman/provider-gateway-for-claude/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.8
 [0.2.7]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.7
 [0.2.6]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.6
 [0.2.5]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.5
