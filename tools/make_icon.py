@@ -6,9 +6,10 @@ The static colour is fjord #7fa8e8: not the brand's ember, not the author's bron
 amber, and not used inside the window (there the mark takes the accent).
 
 Every ICO frame is drawn at its own size (4x supersampled), not shrunk from one big image:
-40 px and up get the full icon (the mark in its frame, scaled 0.75 with an offset of 8, as the
-brand's app icon); 32 px and below get a bolder mark without the frame and a hairline rim, so the
-tile does not vanish on a dark taskbar.
+128 px and up get the full icon (the mark in its frame, scaled 0.75 with an offset of 8, as the
+brand's app icon); 64 px and below get a bolder mark without the frame and a hairline rim, so the
+tile does not vanish on a dark taskbar. The taskbar takes the 32 px x DPI frame through the
+shortcut (40 at 125 %, 48 at 150 %, 64 at 200 %), and the framed mark there is half the tile.
 
 Usage: python tools/make_icon.py <out-dir>
 Writes icon.ico (16-256 px), icon.png (512 px) and tray.png (32 px, the tray's own small icon:
@@ -76,7 +77,7 @@ def frame(draw: ImageDraw.ImageDraw, scale: float, ox: float, oy: float) -> None
 
 def render(size: int) -> Image.Image:
     px = size * SS
-    small = size <= 32
+    small = size <= 64
     img = tile(px, rim=small)
     draw = ImageDraw.Draw(img)
     if small:
@@ -106,6 +107,12 @@ def main() -> None:
         assert got == sorted((s, s) for s in sizes), got
         ico.size = (16, 16)
         assert ico.copy().convert("RGBA").tobytes() == frames[-1].tobytes(), "16 px frame is not the drawn one"
+    # Self-check: taskbar sizes carry the big mark, not the framed one: no mark colour in the top
+    # quarter of the tile (inside the rim), where the frame's edge runs.
+    for s, im in zip(sizes, frames):
+        if s <= 64:
+            band = im.crop((1, 1, s - 1, s // 4)).tobytes()  # RGBA
+            assert not any(band[i + 2] > 170 and band[i + 3] > 200 for i in range(0, len(band), 4)), f"{s} px frame has the framed mark"
     print("written", out_dir)
 
 
