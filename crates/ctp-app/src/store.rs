@@ -234,6 +234,24 @@ pub fn clean_endpoint(mut row: ProviderRow) -> Result<ProviderRow, String> {
         .map(|(model, window)| (model.trim().to_string(), window))
         .filter(|(model, window)| *window > 0 && ids.contains(model))
         .collect();
+    // Поля запроса — так же, только для моделей из списка. Ключи, которыми шлюз сам строит
+    // запрос, перетёрли бы его (ADR-029).
+    let mut bodies = BTreeMap::new();
+    for (model, fields) in std::mem::take(&mut row.bodies) {
+        let model = model.trim().to_string();
+        if fields.is_empty() || !ids.contains(&model) {
+            continue;
+        }
+        let taken = ["model", "messages", "system", "stream", "tools"];
+        if let Some(key) = fields.keys().find(|key| taken.contains(&key.as_str())) {
+            return Err(tr!(
+                "Поля запроса {model}: поле «{key}» шлюз задаёт сам",
+                "Request fields for {model}: the gateway sets \"{key}\" itself"
+            ));
+        }
+        bodies.insert(model, fields);
+    }
+    row.bodies = bodies;
     Ok(row)
 }
 
@@ -341,6 +359,7 @@ pub fn ui_config(config: &Config, dir: &Path) -> UiConfig {
             default_effort: row.default_effort.clone(),
             labels: row.labels.clone(),
             windows: row.windows.clone(),
+            bodies: row.bodies.clone(),
         })
         .collect();
     UiConfig {
@@ -403,6 +422,7 @@ pub fn provider_config(row: &ProviderRow, api_key: Option<String>) -> ProviderCo
         chat_completions_url: None,
         max_tokens_field: None,
         extra_body: None,
+        model_extra_body: row.bodies.clone(),
         include_usage: None,
         max_effort: row.max_effort.clone(),
         default_effort: row.default_effort.clone(),
@@ -650,6 +670,35 @@ mod tests {
                 .get("windows")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn request_fields_are_kept_for_listed_models_checked_and_reach_the_gateway() {
+        let fields = |value: serde_json::Value| value.as_object().unwrap().clone();
+        let pin = fields(serde_json::json!({"provider": {"only": ["primeintellect/flex"]}}));
+        let mut r = row();
+        r.bodies = [
+            (" qwen3:8b ".to_string(), pin.clone()),
+            ("gone".to_string(), pin.clone()),
+            ("gpt-5.2".to_string(), serde_json::Map::new()),
+        ]
+        .into();
+        let cleaned = clean_row(r).unwrap();
+        assert_eq!(
+            cleaned.bodies,
+            [("qwen3:8b".to_string(), pin.clone())].into(),
+            "только модели из списка, без пустых"
+        );
+        let gateway = provider_config(&cleaned, None);
+        assert_eq!(gateway.model_extra_body["qwen3:8b"], pin);
+        assert!(serde_json::to_value(row()).unwrap().get("bodies").is_none());
+        // Поля, которыми шлюз строит запрос, перетёрли бы его.
+        for key in ["model", "messages", "system", "stream", "tools"] {
+            let mut r = row();
+            r.bodies = [("qwen3:8b".to_string(), fields(serde_json::json!({key: 1})))].into();
+            let error = clean_row(r).unwrap_err();
+            assert!(error.contains(key), "{error}");
+        }
     }
 
     #[test]

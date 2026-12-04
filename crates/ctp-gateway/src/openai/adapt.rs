@@ -455,9 +455,19 @@ pub fn adaptable(status: u16, text: &str) -> bool {
             "safety",
             "max_tokens",
             "max_completion_tokens",
+            // Ollama: модель без инструментов или не для чата — упрощения не помогут.
+            "does not support tools",
+            "does not support chat",
         ]
         .iter()
         .any(|marker| lower.contains(marker))
+}
+
+/// Отказ из-за картинок не статусом 400: 413 (OpenCode отвечает так на большое тело с
+/// картинками) и 404 OpenRouter «No endpoints found that support image input». Пробуется
+/// только ступень без картинок.
+pub fn image_refusal(status: u16, text: &str) -> bool {
+    status == 413 || (status == 404 && error_message(text).to_ascii_lowercase().contains("image"))
 }
 
 /// Текст без того, что в кавычках: имена инструментов и полей в ошибках схемы
@@ -545,8 +555,9 @@ pub fn is_overflow(text: &str) -> bool {
     if context_overflow(&error_message(text)) {
         return true;
     }
+    // OpenRouter кладёт вид ошибки в `error.metadata.error_type`, а `code` у него — число.
     serde_json::from_str::<Value>(text).is_ok_and(|value| {
-        ["code", "type"].iter().any(|field| {
+        ["code", "type", "metadata/error_type"].iter().any(|field| {
             value
                 .pointer(&format!("/error/{field}"))
                 .and_then(Value::as_str)
@@ -563,6 +574,7 @@ pub fn overflow_message(text: &str) -> Option<String> {
     static LIMIT: OnceLock<Regex> = OnceLock::new();
     static ACTUAL: OnceLock<Regex> = OnceLock::new();
     static GEMINI: OnceLock<Regex> = OnceLock::new();
+    static OLLAMA: OnceLock<Regex> = OnceLock::new();
     let limit = LIMIT.get_or_init(|| {
         Regex::new(r"(?i)maximum context (?:length|window|size) (?:is|of) (\d[\d,]*)")
             .expect("limit regex")
@@ -583,9 +595,29 @@ pub fn overflow_message(text: &str) -> Option<String> {
         re.captures(text)
             .and_then(|caps| caps[1].replace(',', "").parse::<u64>().ok())
     };
-    let (limit, actual) = match gemini.captures(text) {
-        Some(caps) => (caps[2].parse::<u64>().ok()?, caps[1].parse::<u64>().ok()?),
-        None => (number(limit)?, number(actual)?),
+    // Ollama: облако «prompt is too long: N, model maximum context length: M», локальная
+    // «request (N tokens) exceeds the available context size (M tokens)».
+    let ollama = OLLAMA.get_or_init(|| {
+        Regex::new(
+            r"(?i)prompt is too long: (\d+), model maximum context length: (\d+)|request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)",
+        )
+        .expect("ollama regex")
+    });
+    // (окно, запрос) из пары групп «запрос, окно».
+    let pair = |caps: &regex::Captures, actual: usize, limit: usize| -> Option<(u64, u64)> {
+        let group = |i: usize| caps.get(i)?.as_str().parse::<u64>().ok();
+        Some((group(limit)?, group(actual)?))
+    };
+    let (limit, actual) = if let Some(caps) = gemini.captures(text) {
+        pair(&caps, 1, 2)?
+    } else if let Some(caps) = ollama.captures(text) {
+        if caps.get(1).is_some() {
+            pair(&caps, 1, 2)?
+        } else {
+            pair(&caps, 3, 4)?
+        }
+    } else {
+        (number(limit)?, number(actual)?)
     };
     (actual > limit).then(|| format!("prompt is too long: {actual} tokens > {limit} maximum"))
 }
@@ -837,6 +869,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| (key.to_string(), value.clone()))
                 .collect(),
+            model_body: Default::default(),
             include_usage: false,
             max_effort: None,
             default_effort: None,
@@ -1070,6 +1103,38 @@ mod tests {
             overflow_message("maximum context length is 8192 tokens, requested 100 tokens"),
             None
         );
+    }
+
+    #[test]
+    fn ollama_and_openrouter_wordings_are_understood() {
+        // Ollama: облако и локальная, числа — для сжатия Claude Code.
+        for text in [
+            "prompt is too long: 9000, model maximum context length: 4096",
+            "request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it",
+        ] {
+            assert_eq!(
+                overflow_message(text).as_deref(),
+                Some("prompt is too long: 9000 tokens > 4096 maximum"),
+                "{text}"
+            );
+            assert!(is_overflow(&json!({"error": text}).to_string()), "{text}");
+        }
+        // OpenRouter: вид ошибки — в `metadata`, `code` — число.
+        let routed = r#"{"error":{"code":400,"message":"Provider returned error","metadata":{"error_type":"context_length_exceeded"}}}"#;
+        assert!(is_overflow(routed) && !adaptable(400, routed));
+        // Модель Ollama без инструментов — упрощения запроса не помогут.
+        assert!(!adaptable(
+            400,
+            r#"{"error":"registry.ollama.ai/library/gemma3:1b does not support tools"}"#
+        ));
+        // Отказ из-за картинок не статусом 400.
+        assert!(image_refusal(413, "Request Entity Too Large"));
+        assert!(image_refusal(
+            404,
+            r#"{"error":{"message":"No endpoints found that support image input"}}"#
+        ));
+        assert!(!image_refusal(404, "model not found"));
+        assert!(!image_refusal(400, "image too big"));
     }
 
     #[test]

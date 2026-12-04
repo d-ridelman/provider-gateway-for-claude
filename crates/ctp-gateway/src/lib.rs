@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod error;
 pub mod handlers;
+pub mod ollama;
 pub mod openai;
 pub mod passthrough;
 pub mod probe;

@@ -111,15 +111,7 @@ impl StreamTranslator {
             // Статуса у ошибки в потоке нет: берём числовой `code`, а переполнение окна
             // опознаётся по тексту и приводится к 400.
             let text = chunk.to_string();
-            let status = chunk
-                .pointer("/error/code")
-                .and_then(Value::as_u64)
-                .and_then(|code| u16::try_from(code).ok())
-                .unwrap_or(if crate::openai::adapt::is_overflow(&text) {
-                    400
-                } else {
-                    502
-                });
+            let status = error::body_status(chunk, 502);
             let (_, kind, message) = error::classify(status, &text, &self.secret);
             return vec![Self::error_event_of(kind, &message)];
         }

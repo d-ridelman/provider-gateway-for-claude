@@ -31,7 +31,9 @@ pub(crate) async fn messages(
         Ok(response) => response,
         Err(exc) => {
             warn!(provider = %provider.id, error = %exc, "Anthropic passthrough: network");
-            return Err(Failure::Network(exc.to_string()));
+            return Err(Failure::Network(crate::upstream::network_text(
+                &exc, provider,
+            )));
         }
     };
     let status = upstream.status();

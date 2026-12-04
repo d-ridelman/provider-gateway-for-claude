@@ -97,7 +97,10 @@ pub async fn messages(
     let Some(route) = state.router.resolve(&requested) else {
         return error::anthropic_error(503, "api_error", "no models configured");
     };
-    let provider = state.router.providers[route.provider].clone();
+    // С полями модели (ADR-029): журнал уровня ниже видит то же, что уйдёт.
+    let provider = state.router.providers[route.provider]
+        .for_model(&route.model)
+        .into_owned();
     let response_model = if requested.is_empty() {
         route.alias.clone()
     } else {
@@ -266,8 +269,32 @@ async fn attempt(
     uri: &Uri,
     incoming: &HeaderMap,
 ) -> Result<Response, Failure> {
+    let provider = &*provider.for_model(&route.model);
     let mut body = body.clone();
     body["model"] = json!(route.model);
+    // Локальная Ollama обрежет то, что не влезло в окно, и ответит 200: такой запрос не
+    // отправляем, а отвечаем как Anthropic на переполнение — Claude Code сожмёт (ADR-030).
+    if let Some(window) = crate::ollama::window(state, provider, &route.model).await {
+        let counted = body.clone();
+        let tokens =
+            tokio::task::spawn_blocking(move || ctp_core::tokens::count_json_tokens(&counted))
+                .await
+                .unwrap_or(0);
+        if tokens > window {
+            warn!(
+                provider = %provider.id,
+                model = %route.model,
+                tokens,
+                window,
+                "longer than the Ollama window, not sent"
+            );
+            return Ok(error::anthropic_error(
+                400,
+                "invalid_request_error",
+                format!("prompt is too long: {tokens} tokens > {window} maximum"),
+            ));
+        }
+    }
     if provider.kind == ProviderKind::Anthropic
         && let Some(level) = provider.reasoning_effort(&body)
     {
@@ -278,6 +305,14 @@ async fn attempt(
     }
     match provider.kind {
         ProviderKind::Anthropic => {
+            // Поля модели — выбор человека: сквозной путь вливает их как есть (ADR-029).
+            if let Some(fields) = provider
+                .model_body
+                .get(ctp_core::alias::strip_1m(&route.model))
+                && let Some(map) = body.as_object_mut()
+            {
+                map.extend(fields.clone());
+            }
             passthrough::messages(state, provider, uri, incoming, body, stream, started).await
         }
         ProviderKind::OpenAi => {

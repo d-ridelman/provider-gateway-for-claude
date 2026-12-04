@@ -97,8 +97,8 @@ const STUB = String.raw`
     set_ui: (a) => { if (a?.theme) themePref = a.theme; if (a?.language) lang = a.language; return cfg(); },
     claude_state: () => ({ running: scenario === "open" || scenario === "stale", stale: scenario === "stale" }),
     save_provider: () => scenario === "error" ? fail("HTTP 500: Internal Server Error (stubbed)") : cfg(),
-    delete_provider: () => cfg(), fetch_models: () => ({ ids: ["m1", "m2"], catalog: {} }),
-    test_provider: () => scenario === "error" ? fail("HTTP 500: Internal Server Error (stubbed)") : "OK",
+    delete_provider: () => cfg(), fetch_models: () => ({ ids: ["m1", "m2"], catalog: {}, notChat: 3, free: 2 }),
+    test_provider: () => scenario === "error" ? fail("HTTP 500: Internal Server Error (stubbed)") : { message: "m1: OK", model: "m1", window: null },
     save_settings: () => cfg(), start_gateway: () => { running = true; return status(); }, stop_gateway: () => { running = false; return status(); },
     launch_claude: () => scenario === "error" ? fail("Could not start claude.exe: access denied (stubbed)") : ({ message: "Claude started (PID 4242)", warning: false }),
     launch_claude_code: () => "Claude Code opened", tail_log: () => "2026-11-22T10:00:00Z INFO gateway started port=17899\n".repeat(30),
@@ -332,6 +332,9 @@ const SCREENS = {
   // The model windows block of the provider form, open; then a value it cannot read and Save.
   windows: "(async () => { const b = document.getElementById('windowBox'); b.open = true; b.scrollIntoView({ block: 'center' }); })()",
   windowsbad: "(async () => { const b = document.getElementById('windowBox'); b.open = true; const i = b.querySelectorAll('input')[2]; i.value = 'about 128'; i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('saveBtn').click(); await new Promise((r) => setTimeout(r, 200)); })()",
+  // The request fields block (ADR-029): open with a pin; then text that is not a JSON object and Save.
+  bodies: "(async () => { const b = document.getElementById('bodyBox'); b.open = true; const i = b.querySelectorAll('input')[1]; i.value = '{\"provider\":{\"only\":[\"primeintellect/flex\"]},\"service_tier\":\"flex\"}'; i.dispatchEvent(new Event('input', { bubbles: true })); b.scrollIntoView({ block: 'center' }); })()",
+  bodiesbad: "(async () => { const b = document.getElementById('bodyBox'); b.open = true; const i = b.querySelectorAll('input')[0]; i.value = '[1, 2]'; i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('saveBtn').click(); await new Promise((r) => setTimeout(r, 200)); })()",
   installask: "(async () => { document.getElementById('settingsBtn').click(); await new Promise((r) => setTimeout(r, 400)); document.getElementById('desktopInstallBtn').click(); })()",
 };
 const W = [[1920, 1080], [1280, 800], [900, 700], [1000, 680], [1100, 740]];
@@ -377,6 +380,11 @@ add("normal", "installask", [1], ["dark"]);
 add("normal", "windows", [1, 2], ["light", "dark"]);
 add("normal", "windows", [1], ["light"], "en");
 add("long", "windows", [1], ["dark"]);
+// Request fields per model: a pin, a long ID, a value that is not a JSON object.
+add("normal", "bodies", [0, 1, 2], ["light", "dark"]);
+add("normal", "bodies", [1], ["light"], "en");
+add("long", "bodies", [1], ["dark"]);
+add("normal", "bodiesbad", [1], ["light", "dark"]);
 add("normal", "windowsbad", [1], ["dark"]);
 add("empty", "settings", [1], ["dark"], "en");
 // Proxy and VPN: off with no core, on with nodes, a policy error, long names, the question, the chip.

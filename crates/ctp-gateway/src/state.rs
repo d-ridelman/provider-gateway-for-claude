@@ -21,6 +21,8 @@ pub struct Provider {
     pub chat_completions_url: Option<String>,
     pub max_tokens_field: Option<String>,
     pub extra_body: serde_json::Map<String, Value>,
+    /// Поля тела по модели (ADR-029); в запрос — через [`Provider::for_model`].
+    pub model_body: BTreeMap<String, serde_json::Map<String, Value>>,
     pub include_usage: bool,
     /// Потолок уровня рассуждения; `None` — `reasoning_effort` провайдеру не шлём.
     pub max_effort: Option<&'static str>,
@@ -29,8 +31,48 @@ pub struct Provider {
     pub session_header: Option<String>,
 }
 
-/// Заголовок ID разговора: из конфига, а для OpenCode (`opencode.ai`) — `x-opencode-session`,
-/// без него OpenCode Go отвечает `MissingSessionID`.
+/// Провайдер на домене `domain` или его поддомене (свои умолчания по адресу, ADR-030).
+pub(crate) fn on_host(base_url: &str, domain: &str) -> bool {
+    let host = base_url
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split(['/', ':']).next())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|sub| sub.ends_with('.'))
+}
+
+/// Заголовки атрибуции приложения, которые просит OpenRouter, если человек не задал свои.
+fn headers_for(cfg: &ProviderConfig) -> BTreeMap<String, String> {
+    let mut headers = cfg.headers.clone();
+    if on_host(&cfg.base_url, "openrouter.ai") {
+        let set = |names: &[&str]| {
+            cfg.headers
+                .keys()
+                .any(|key| names.iter().any(|name| key.eq_ignore_ascii_case(name)))
+        };
+        if !set(&["http-referer"]) {
+            headers.insert(
+                "HTTP-Referer".into(),
+                "https://github.com/d-ridelman/provider-gateway-for-claude".into(),
+            );
+        }
+        if !set(&["x-openrouter-title", "x-title"]) {
+            headers.insert(
+                "X-OpenRouter-Title".into(),
+                "Provider Gateway for Claude".into(),
+            );
+        }
+    }
+    headers
+}
+
+/// Заголовок ID разговора: из конфига, для OpenCode (`opencode.ai`) — `x-opencode-session`
+/// (без него OpenCode Go отвечает `MissingSessionID`), для OpenRouter — `x-session-id` (держит
+/// разговор на одном провайдере, кеш не теряется).
 fn session_header_for(cfg: &ProviderConfig) -> Option<String> {
     if let Some(name) = cfg.session_header.as_deref().map(str::trim) {
         if name.is_empty() || name.eq_ignore_ascii_case("off") {
@@ -42,15 +84,13 @@ fn session_header_for(cfg: &ProviderConfig) -> Option<String> {
         }
         return Some(name.to_ascii_lowercase());
     }
-    let host = cfg
-        .base_url
-        .split("://")
-        .nth(1)
-        .and_then(|rest| rest.split(['/', ':']).next())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    (host == "opencode.ai" || host.ends_with(".opencode.ai"))
-        .then(|| "x-opencode-session".to_string())
+    if on_host(&cfg.base_url, "opencode.ai") {
+        Some("x-opencode-session".into())
+    } else if on_host(&cfg.base_url, "openrouter.ai") {
+        Some("x-session-id".into())
+    } else {
+        None
+    }
 }
 
 /// ID разговора Claude Code: заголовок `X-Claude-Code-Session-Id`, иначе `metadata.user_id`
@@ -73,6 +113,19 @@ pub fn session_id(headers: &axum::http::HeaderMap, body: &Value) -> Option<Strin
 }
 
 impl Provider {
+    /// Провайдер для запроса к модели: её поля (ADR-029) поверх `extra_body`. Дальше они
+    /// идут как `extra_body`: вливаются последними, лесенка их не трогает.
+    pub fn for_model(&self, model: &str) -> std::borrow::Cow<'_, Self> {
+        match self.model_body.get(strip_1m(model)) {
+            Some(fields) if !fields.is_empty() => {
+                let mut provider = self.clone();
+                provider.extra_body.extend(fields.clone());
+                std::borrow::Cow::Owned(provider)
+            }
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
     /// Заголовок ID разговора и значение, если провайдер его ждёт. Нет ID от Claude
     /// (проверка, список моделей) или он не годится в заголовок — свежий: без кеша провайдера
     /// лучше, чем отказ. Тот же заголовок в `headers` провайдера главнее — тогда ничего.
@@ -320,11 +373,19 @@ impl Provider {
             },
             base_url: cfg.base_url.clone(),
             api_key: cfg.api_key().to_string(),
-            headers: cfg.headers.clone(),
+            headers: headers_for(cfg),
             chat_completions_url: cfg.chat_completions_url.clone(),
             max_tokens_field: cfg.max_tokens_field.clone(),
             extra_body: cfg.extra_body.clone().unwrap_or_default(),
-            include_usage: cfg.include_usage.unwrap_or(false),
+            model_body: cfg
+                .model_extra_body
+                .iter()
+                .map(|(model, fields)| (strip_1m(model).trim().to_string(), fields.clone()))
+                .collect(),
+            // OpenCode отдаёт usage и `cached_tokens` в потоке только по просьбе.
+            include_usage: cfg
+                .include_usage
+                .unwrap_or_else(|| on_host(&cfg.base_url, "opencode.ai")),
             max_effort: effort_level(cfg.max_effort.as_deref(), &cfg.id, "max_effort"),
             default_effort: effort_level(cfg.default_effort.as_deref(), &cfg.id, "default_effort"),
             session_header: session_header_for(cfg),
@@ -344,6 +405,8 @@ pub struct AppState {
     pub profiles: std::sync::Arc<crate::openai::adapt::Profiles>,
     /// Адрес браузерного загрузчика приложения (`ctp-app`), если шлюз запущен из него.
     pub browser: Option<String>,
+    /// Окна моделей локальной Ollama из `/api/ps` (ADR-030).
+    pub ollama: std::sync::Arc<crate::ollama::Windows>,
 }
 
 #[derive(Clone)]
@@ -385,6 +448,7 @@ impl AppState {
             clients: Clients::new()?,
             profiles: Default::default(),
             browser: None,
+            ollama: Default::default(),
         })
     }
 }
@@ -409,6 +473,7 @@ mod tests {
             chat_completions_url: None,
             max_tokens_field: None,
             extra_body: None,
+            model_extra_body: Default::default(),
             include_usage: None,
             max_effort: None,
             default_effort: None,
@@ -456,6 +521,42 @@ mod tests {
         own.headers
             .insert("X-OpenCode-Session".into(), "fixed".into());
         assert!(own.session_pair(Some("s-2")).is_none());
+    }
+
+    #[test]
+    fn opencode_and_openrouter_get_their_defaults_unless_set() {
+        let with = |base: &str, edit: &dyn Fn(&mut ProviderConfig)| {
+            let mut cfg = provider("p", "openai", vec![("a", "m")]);
+            cfg.base_url = base.into();
+            edit(&mut cfg);
+            Provider::from_config(&cfg).unwrap()
+        };
+        let zen = "https://opencode.ai/zen/v1";
+        let router = "https://openrouter.ai/api/v1";
+        assert!(with(zen, &|_| {}).include_usage);
+        assert!(!with(zen, &|cfg| cfg.include_usage = Some(false)).include_usage);
+        assert!(!with(router, &|_| {}).include_usage);
+
+        let p = with(router, &|_| {});
+        assert_eq!(p.session_header.as_deref(), Some("x-session-id"));
+        assert_eq!(
+            p.headers["HTTP-Referer"],
+            "https://github.com/d-ridelman/provider-gateway-for-claude"
+        );
+        assert_eq!(
+            p.headers["X-OpenRouter-Title"],
+            "Provider Gateway for Claude"
+        );
+        // Свои заголовки человека (и пустой — «не слать») главнее.
+        let own = with(router, &|cfg| {
+            cfg.headers.insert("x-title".into(), "Мой".into());
+            cfg.headers.insert("http-referer".into(), String::new());
+        });
+        assert_eq!(own.headers.len(), 2);
+        assert_eq!(own.headers["http-referer"], "");
+        // Чужие домены, похожие по имени, — без умолчаний.
+        let other = with("https://notopenrouter.ai/v1", &|_| {});
+        assert!(other.headers.is_empty() && other.session_header.is_none());
     }
 
     #[test]
@@ -546,6 +647,7 @@ mod tests {
             chat_completions_url: None,
             max_tokens_field: None,
             extra_body: Default::default(),
+            model_body: Default::default(),
             include_usage: false,
             max_effort: None,
             default_effort: None,

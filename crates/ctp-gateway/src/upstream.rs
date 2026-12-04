@@ -21,6 +21,27 @@ pub(crate) enum Failure {
     Body(String),
 }
 
+/// Текст сетевого сбоя для клиента. У reqwest верхний текст — «error sending request for url»,
+/// суть — в самой глубокой причине (отказ в подключении, сертификат). Локальной Ollama, к
+/// которой не подключиться, — что сделать.
+pub(crate) fn network_text(exc: &reqwest::Error, provider: &Provider) -> String {
+    let mut cause: &dyn std::error::Error = exc;
+    while let Some(next) = cause.source() {
+        cause = next;
+    }
+    let (top, deep) = (exc.to_string(), cause.to_string());
+    let text = if deep == top {
+        top
+    } else {
+        format!("{top}: {deep}")
+    };
+    if exc.is_connect() && crate::ollama::is_default_local(&provider.base_url) {
+        format!("{text}. Ollama is not running: open the Ollama app or run `ollama serve`")
+    } else {
+        text
+    }
+}
+
 pub(crate) struct Raw {
     pub status: u16,
     pub content_type: String,
@@ -77,5 +98,30 @@ impl Failure {
                 response
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_refused_connection_names_its_cause_and_local_ollama_gets_a_hint() {
+        // Порт 1 на loopback закрыт: настоящий отказ в подключении, без сети и прокси.
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let exc = client.get("http://127.0.0.1:1/").send().await.unwrap_err();
+        let provider = |url: &str| {
+            let cfg = serde_json::from_value(
+                serde_json::json!({"id": "p", "base_url": url, "models": {"a": "m"}}),
+            )
+            .unwrap();
+            Provider::from_config(&cfg).unwrap()
+        };
+        let top = exc.to_string();
+        let other = network_text(&exc, &provider("http://127.0.0.1:1234/v1"));
+        assert!(other.starts_with(&format!("{top}: ")), "{other}");
+        assert!(!other.contains("ollama serve"), "{other}");
+        let ollama = network_text(&exc, &provider("http://127.0.0.1:11434/v1"));
+        assert!(ollama.ends_with("run `ollama serve`"), "{ollama}");
     }
 }

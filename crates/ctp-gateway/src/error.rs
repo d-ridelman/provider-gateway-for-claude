@@ -44,11 +44,37 @@ pub fn classify(status: u16, text: &str, secret: &str) -> (u16, &'static str, St
         // Кончились деньги или квота — 402: Claude показывает карточку оплаты и не повторяет
         // запрос, который не пройдёт. OpenAI говорит о квоте кодом 429.
         429 if quota_exhausted(text) => 402,
+        // OpenRouter: 402 за бюджет одновременных запросов — временный, с Retry-After.
+        402 if text.contains("in_flight_budget") => 429,
         // Провайдер перегружен — как Anthropic: у 529 в Claude Code свой путь отступа.
         503 => 529,
         code => code,
     };
+    // Облачная модель локальной Ollama без входа: 401 с адресом входа. Тип остаётся, а
+    // подсказка — не Anthropic `/login`, который Claude Code советует на 401.
+    let message = if code == 401 && text.contains("signin_url") {
+        format!("{message}. Sign in to Ollama: run `ollama signin`")
+    } else {
+        message
+    };
     (code, error_kind(code), message)
+}
+
+/// Статус ошибки, которую провайдер прислал в теле (поток или ответ 200): числовой
+/// `error.code`, иначе 400 для переполнения окна, иначе `fallback`.
+pub fn body_status(value: &Value, fallback: u16) -> u16 {
+    value
+        .pointer("/error/code")
+        .and_then(Value::as_u64)
+        .and_then(|code| u16::try_from(code).ok())
+        .filter(|code| (400..600).contains(code))
+        .unwrap_or_else(|| {
+            if crate::openai::adapt::is_overflow(&value.to_string()) {
+                400
+            } else {
+                fallback
+            }
+        })
 }
 
 fn quota_exhausted(text: &str) -> bool {
@@ -57,6 +83,13 @@ fn quota_exhausted(text: &str) -> bool {
         "insufficient_quota",
         "insufficient balance",
         "exceeded your current quota",
+        // OpenCode Go, Zen и Console: только точные коды. Общие слова вроде «usage limit»
+        // сделали бы карточкой оплаты поминутные 429 других провайдеров.
+        "gousagelimiterror",
+        "budgetlimiterror",
+        "freeusagelimiterror",
+        "creditlimitexceeded",
+        "usage_not_included",
     ]
     .iter()
     .any(|phrase| text.contains(phrase))
@@ -207,6 +240,39 @@ mod tests {
         // Предел вывода — не переполнение окна.
         let (_, _, message) = classify(400, "max_tokens exceeds the output token limit", "");
         assert!(!message.starts_with("prompt is too long"));
+    }
+
+    #[test]
+    fn opencode_openrouter_and_ollama_codes_get_anthropics_kind() {
+        // OpenCode: кончилась подписка или баланс — карточка оплаты, а не повторы.
+        for code in [
+            "GoUsageLimitError",
+            "BudgetLimitError",
+            "FreeUsageLimitError",
+            "CreditLimitExceeded",
+            "usage_not_included",
+        ] {
+            let text = json!({"error": {"type": code, "message": "limit"}}).to_string();
+            assert_eq!(classify(429, &text, "").0, 402, "{code}");
+        }
+        // Обычная частота — по-прежнему 429.
+        assert_eq!(classify(429, "usage limit, try later", "").0, 429);
+        // OpenRouter: 402 за бюджет одновременных запросов временный.
+        let flight = r#"{"error":{"code":402,"message":"in_flight_budget exceeded"}}"#;
+        assert_eq!(classify(402, flight, "").1, "rate_limit_error");
+        // Облачная модель Ollama без входа: подсказка про `ollama signin`.
+        let signin = r#"{"error":"unauthorized","signin_url":"https://ollama.com/connect?x"}"#;
+        let (status, kind, message) = classify(401, signin, "");
+        assert_eq!((status, kind), (401, "authentication_error"));
+        assert!(message.ends_with("run `ollama signin`"), "{message}");
+
+        // Ошибка в теле ответа 200 (OpenRouter): её код, иначе переполнение, иначе запасной.
+        assert_eq!(body_status(&json!({"error": {"code": 429}}), 502), 429);
+        let overflow =
+            json!({"error": {"code": "x", "message": "maximum context length is 8192 tokens"}});
+        assert_eq!(body_status(&overflow, 502), 400);
+        assert_eq!(body_status(&json!({"error": {"code": 200}}), 502), 502);
+        assert_eq!(body_status(&json!({"error": {"message": "?"}}), 502), 502);
     }
 
     #[test]

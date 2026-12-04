@@ -41,6 +41,9 @@ pub struct ProviderConfig {
     /// Поля, которые провайдер хочет видеть в теле (OpenRouter reasoning и т. п.).
     #[serde(default, alias = "extraBody")]
     pub extra_body: Option<serde_json::Map<String, Value>>,
+    /// Поля тела для одной модели (ID без `[1m]` → объект), поверх `extra_body` (ADR-029).
+    #[serde(default, alias = "modelExtraBody")]
+    pub model_extra_body: BTreeMap<String, serde_json::Map<String, Value>>,
     /// Просить ли `stream_options.include_usage`; по умолчанию нет.
     #[serde(default, alias = "includeUsage")]
     pub include_usage: Option<bool>,

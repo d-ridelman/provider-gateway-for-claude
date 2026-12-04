@@ -107,26 +107,30 @@ pub async fn fetch_models(input: ProbeInput) -> Result<FetchedModels, String> {
     // Каталог OpenCode — параллельно и без права сорвать или затянуть загрузку списка:
     // после ответа провайдера ждём его не дольше CATALOG_GRACE.
     let catalog = tokio::spawn(crate::catalog::load());
-    let ids = ctp_gateway::probe::list_models(&provider).await?;
+    let listed = ctp_gateway::probe::list_models(&provider).await?;
     let hints = match tokio::time::timeout(CATALOG_GRACE, catalog).await {
-        Ok(Ok(Some(catalog))) => crate::catalog::hints(&catalog, &config.base_url, &ids),
+        Ok(Ok(Some(catalog))) => crate::catalog::hints(&catalog, &config.base_url, &listed.ids),
         _ => Default::default(),
     };
     Ok(FetchedModels {
-        ids,
+        ids: listed.ids,
         catalog: hints,
+        not_chat: listed.not_chat,
+        free: listed.free,
     })
 }
 
-/// Короткий настоящий запрос к первой модели формы через шлюз.
+/// Короткий настоящий запрос к первой модели формы через шлюз. У локальной Ollama ещё и
+/// окно загруженной модели из `/api/ps` (ADR-030): форма запишет его модели.
 #[tauri::command]
-pub async fn test_provider(input: ProbeInput) -> Result<String, String> {
+pub async fn test_provider(input: ProbeInput) -> Result<crate::model::Tested, String> {
     let config = probe_provider(input)?;
     let (alias, model) = config
         .models
         .first()
         .cloned()
         .ok_or_else(|| tr!("Добавьте хотя бы одну модель", "Add at least one model"))?;
+    let base_url = config.base_url.clone();
     let file = ctp_core::config::ProvidersFile {
         default: Some(alias.clone()),
         backup: None,
@@ -135,10 +139,22 @@ pub async fn test_provider(input: ProbeInput) -> Result<String, String> {
     let started = std::time::Instant::now();
     let reply = ctp_gateway::probe::chat_check(file, &alias).await?;
     let secs = started.elapsed().as_secs_f32();
-    Ok(tr!(
+    let mut message = tr!(
         "{model} ответила за {secs:.1} с: «{reply}»",
         "{model} replied in {secs:.1} s: \"{reply}\""
-    ))
+    );
+    let window = ctp_gateway::ollama::loaded_window(&base_url, &model).await;
+    if let Some(window) = window {
+        message += &tr!(
+            ". Окно в Ollama — {window} токенов, записано в форму",
+            ". Its Ollama window is {window} tokens, filled into the form"
+        );
+    }
+    Ok(crate::model::Tested {
+        message,
+        model,
+        window,
+    })
 }
 
 #[tauri::command(async)]

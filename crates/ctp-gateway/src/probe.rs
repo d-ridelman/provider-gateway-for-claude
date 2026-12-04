@@ -13,8 +13,43 @@ use tower::ServiceExt;
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 const CHAT_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// ID моделей, которые отдаёт `GET …/models` провайдера, по алфавиту.
-pub async fn list_models(provider: &Provider) -> Result<Vec<String>, String> {
+/// Модели из `GET …/models` провайдера, по алфавиту, и сколько скрыто (ADR-030).
+#[derive(Debug, Default, PartialEq)]
+pub struct Listed {
+    pub ids: Vec<String>,
+    /// Не для чата: эмбеддинги, картинки, звук (`type` у OpenCode, Together).
+    pub not_chat: usize,
+    /// Бесплатные OpenCode Zen: правила OpenCode пускают к ним только его клиент, PGC — 403.
+    pub free: usize,
+}
+
+/// `type` моделей, с которыми Claude не поговорит. Списком, а не «всё, кроме chat»: у
+/// Anthropic `type` — `model`, у Mistral — `base`.
+const NOT_CHAT: [&str; 12] = [
+    "embedding",
+    "embeddings",
+    "image",
+    "video",
+    "audio",
+    "realtime",
+    "transcription",
+    "tts",
+    "speech",
+    "rerank",
+    "moderation",
+    "decision",
+];
+
+/// OpenCode Zen, но не Go: у Go цена 0 бывает и у моделей подписки (`*-contributor`).
+fn is_zen(base_url: &str) -> bool {
+    crate::state::on_host(base_url, "opencode.ai")
+        && !base_url
+            .to_ascii_lowercase()
+            .split('/')
+            .any(|part| part == "go")
+}
+
+pub async fn list_models(provider: &Provider) -> Result<Listed, String> {
     let client = crate::proxy::apply(reqwest::Client::builder())
         .user_agent(crate::state::USER_AGENT)
         .connect_timeout(LIST_TIMEOUT)
@@ -74,7 +109,7 @@ pub async fn list_models(provider: &Provider) -> Result<Vec<String>, String> {
             &keys,
         ));
     }
-    parse_model_ids(&text).map_err(|exc| scrub(&exc, &keys))
+    parse_model_ids(&text, is_zen(&provider.base_url)).map_err(|exc| scrub(&exc, &keys))
 }
 
 /// Текст для окна: обрезан, без `sk-…`/`Bearer …` и без самих ключей провайдера,
@@ -86,7 +121,7 @@ fn scrub(text: &str, keys: &[&str]) -> String {
     truncate_redacted(&text)
 }
 
-fn parse_model_ids(text: &str) -> Result<Vec<String>, String> {
+fn parse_model_ids(text: &str, skip_free: bool) -> Result<Listed, String> {
     let value: Value = serde_json::from_str(text).map_err(|_| {
         let head: String = truncate_redacted(text).chars().take(200).collect();
         format!("response does not look like a model list: {head}")
@@ -97,8 +132,25 @@ fn parse_model_ids(text: &str) -> Result<Vec<String>, String> {
         .unwrap_or(&value)
         .as_array()
         .ok_or_else(|| "no model list in the response".to_string())?;
+    let (mut not_chat, mut free) = (0, 0);
     let mut ids: Vec<String> = items
         .iter()
+        .filter(|item| {
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+            if NOT_CHAT.contains(&kind.to_ascii_lowercase().as_str()) {
+                not_chat += 1;
+                return false;
+            }
+            let price = |side: &str| {
+                item.pointer(&format!("/cost/text/{side}/price"))
+                    .and_then(Value::as_f64)
+            };
+            if skip_free && price("input") == Some(0.0) && price("output") == Some(0.0) {
+                free += 1;
+                return false;
+            }
+            true
+        })
         .filter_map(|item| {
             item.as_str()
                 .or_else(|| item.get("id").and_then(Value::as_str))
@@ -109,7 +161,11 @@ fn parse_model_ids(text: &str) -> Result<Vec<String>, String> {
         .collect();
     ids.sort();
     ids.dedup();
-    Ok(ids)
+    Ok(Listed {
+        ids,
+        not_chat,
+        free,
+    })
 }
 
 /// Настоящий короткий запрос `/v1/messages` через шлюз: проверяет ключ,
@@ -178,12 +234,41 @@ mod tests {
 
     #[test]
     fn parses_openai_anthropic_and_bare_lists() {
+        let ids = |text: &str| parse_model_ids(text, false).map(|listed| listed.ids);
         let openai = r#"{"object":"list","data":[{"id":"gpt-5.2"},{"id":"a"},{"id":"a"}]}"#;
-        assert_eq!(parse_model_ids(openai).unwrap(), vec!["a", "gpt-5.2"]);
+        assert_eq!(ids(openai).unwrap(), vec!["a", "gpt-5.2"]);
         let bare = r#"["m1", {"name": "m2"}]"#;
-        assert_eq!(parse_model_ids(bare).unwrap(), vec!["m1", "m2"]);
-        assert!(parse_model_ids("<html>nope</html>").is_err());
-        assert!(parse_model_ids(r#"{"ok":true}"#).is_err());
+        assert_eq!(ids(bare).unwrap(), vec!["m1", "m2"]);
+        assert!(ids("<html>nope</html>").is_err());
+        assert!(ids(r#"{"ok":true}"#).is_err());
+        // `type` Anthropic и Mistral — не повод прятать.
+        let typed =
+            r#"{"data":[{"id":"claude","type":"model"},{"id":"mistral-large","type":"base"}]}"#;
+        assert_eq!(ids(typed).unwrap(), vec!["claude", "mistral-large"]);
+    }
+
+    #[test]
+    fn opencode_lists_lose_non_chat_and_zen_free_models() {
+        let zero = r#"{"text":{"input":{"price":0,"cache":{"read":0}},"output":{"price":0}}}"#;
+        let paid = r#"{"text":{"input":{"price":0.5},"output":{"price":2}}}"#;
+        let text = format!(
+            r#"{{"data":[{{"id":"glm","type":"chat","cost":{paid}}},
+                {{"id":"big-pickle","type":"chat","cost":{zero}}},
+                {{"id":"text-embedding-3-small","type":"embedding","cost":{paid}}},
+                {{"id":"gemini-decision-1","type":"decision"}},
+                {{"id":"no-cost","type":"chat"}}]}}"#
+        );
+        let zen = parse_model_ids(&text, true).unwrap();
+        assert_eq!(zen.ids, vec!["glm", "no-cost"]);
+        assert_eq!((zen.not_chat, zen.free), (2, 1));
+        // Go: модель подписки с ценой 0 (`beam-contributor`) остаётся.
+        let go = parse_model_ids(&text, false).unwrap();
+        assert_eq!(go.ids, vec!["big-pickle", "glm", "no-cost"]);
+        assert!(is_zen("https://opencode.ai/zen/v1"));
+        assert!(is_zen("https://opencode.ai/inference/anthropic"));
+        assert!(!is_zen("https://opencode.ai/inference/go/openai/v1"));
+        assert!(!is_zen("https://opencode.ai/zen/go/v1"));
+        assert!(!is_zen("https://openrouter.ai/api/v1"));
     }
 
     #[test]

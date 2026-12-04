@@ -29,13 +29,16 @@ const draft = {
 const PRESETS = [
   { label: { ru: "OpenAI", en: "OpenAI" }, id: "openai", name: "OpenAI", kind: "openai", baseUrl: "https://api.openai.com/v1" },
   { label: { ru: "OpenRouter", en: "OpenRouter" }, id: "openrouter", name: "OpenRouter", kind: "openai", baseUrl: "https://openrouter.ai/api/v1" },
+  { label: { ru: "OpenRouter — Claude (Anthropic API)", en: "OpenRouter — Claude (Anthropic API)" }, id: "openrouter-anthropic", name: "OpenRouter (Anthropic)", kind: "anthropic", baseUrl: "https://openrouter.ai/api" },
   { label: { ru: "OpenCode Go (подписка)", en: "OpenCode Go (subscription)" }, id: "opencode-go", name: "OpenCode Go", kind: "openai", baseUrl: "https://opencode.ai/inference/go/openai/v1" },
   { label: { ru: "OpenCode Go — Claude, Qwen, MiniMax (Anthropic API)", en: "OpenCode Go — Claude, Qwen, MiniMax (Anthropic API)" }, id: "opencode-go-anthropic", name: "OpenCode Go (Anthropic)", kind: "anthropic", baseUrl: "https://opencode.ai/inference/go/anthropic" },
   { label: { ru: "OpenCode Zen (оплата по факту)", en: "OpenCode Zen (pay as you go)" }, id: "opencode", name: "OpenCode Zen", kind: "openai", baseUrl: "https://opencode.ai/inference/openai/v1" },
+  { label: { ru: "OpenCode Zen — Claude (Anthropic API)", en: "OpenCode Zen — Claude (Anthropic API)" }, id: "opencode-anthropic", name: "OpenCode Zen (Anthropic)", kind: "anthropic", baseUrl: "https://opencode.ai/inference/anthropic" },
   { label: { ru: "DeepSeek", en: "DeepSeek" }, id: "deepseek", name: "DeepSeek", kind: "openai", baseUrl: "https://api.deepseek.com/v1" },
   { label: { ru: "Google Gemini", en: "Google Gemini" }, id: "gemini", name: "Gemini", kind: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
   { label: { ru: "Anthropic API", en: "Anthropic API" }, id: "anthropic", name: "Anthropic", kind: "anthropic", baseUrl: "https://api.anthropic.com" },
   { label: { ru: "Ollama (этот компьютер)", en: "Ollama (this computer)" }, id: "ollama", name: "Ollama", kind: "openai", baseUrl: "http://127.0.0.1:11434/v1" },
+  { label: { ru: "Ollama Cloud", en: "Ollama Cloud" }, id: "ollama-cloud", name: "Ollama Cloud", kind: "openai", baseUrl: "https://ollama.com/v1" },
   { label: { ru: "llama.cpp server (этот компьютер)", en: "llama.cpp server (this computer)" }, id: "llamacpp", name: "llama.cpp", kind: "openai", baseUrl: "http://127.0.0.1:8080/v1" },
   { label: { ru: "LM Studio (этот компьютер)", en: "LM Studio (this computer)" }, id: "lmstudio", name: "LM Studio", kind: "openai", baseUrl: "http://127.0.0.1:1234/v1" },
 ];
@@ -46,7 +49,7 @@ const el = Object.fromEntries(
     "statusDot", "statusText", "portLabel", "providerList", "empty", "providerForm", "formTitle",
     "formSubtitle", "formKindBadge", "formKeyBadge", "idInput", "nameInput", "kindInput", "baseInput",
     "keyInput", "keyHint", "clearKeyBtn", "modelsInput", "maxEffortInput", "defaultEffortInput",
-    "aliasBox", "aliasList", "windowBox", "windowList", "deleteBtn", "formNotice", "settingsPanel", "portInput", "languageInput",
+    "aliasBox", "aliasList", "windowBox", "windowList", "bodyBox", "bodyList", "deleteBtn", "formNotice", "settingsPanel", "portInput", "languageInput",
     "claudePathInput", "codeDirInput", "compactWindowInput", "launchCodeBtn", "detectedClaude", "tokenInput", "russianInput",
     "builtinBrowserInput", "artifactsInput", "coworkModeInput", "coworkModeHint",
     "claudeState", "claudeStateText", "langBtn", "themeBtn", "themeInput",
@@ -72,6 +75,8 @@ let catalog = { source: null, models: {} };
 let labels = {};
 // Model windows in tokens (ID → 128000): from the catalog or typed; the compaction window counts from them (ADR-025).
 let windows = {};
+// Request fields per model (ID → JSON object), e.g. an OpenRouter endpoint pin (ADR-029).
+let bodies = {};
 // Grows when another provider opens: a late "Load models" answer won't reach a foreign form.
 let formEpoch = 0;
 // The form as rendered: compared with the current one to spot unsaved changes.
@@ -1193,6 +1198,7 @@ function renderForm() {
   el.modelsInput.rows = Math.min(10, Math.max(4, (provider.models || []).length + 1));
   labels = { ...(provider.labels ?? {}) };
   windows = { ...(provider.windows ?? {}) };
+  bodies = { ...(provider.bodies ?? {}) };
   renderWindows();
   el.maxEffortInput.value = provider.maxEffort ?? "";
   el.defaultEffortInput.value = provider.defaultEffort ?? "";
@@ -1648,6 +1654,7 @@ function formProvider() {
     defaultEffort: el.defaultEffortInput.value || null,
     labels: Object.fromEntries(Object.entries(labels).filter(([id]) => ids.has(id))),
     windows: Object.fromEntries(Object.entries(windows).filter(([id, tokens]) => ids.has(id) && tokens > 0)),
+    bodies: Object.fromEntries(Object.entries(bodies).filter(([id]) => ids.has(id))),
   };
 }
 
@@ -1700,6 +1707,53 @@ function renderWindows() {
     });
     row.append(name, input);
     el.windowList.append(row);
+  }
+  renderBodies(ids);
+}
+
+// A JSON object, or null for an empty field; anything else → NaN (marked, blocks saving).
+function parseBody(text) {
+  if (!text.trim()) return null;
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : NaN;
+  } catch {
+    return NaN;
+  }
+}
+
+// One row per model: the fields its requests get on top of the translated body (ADR-029).
+function renderBodies(ids) {
+  el.bodyBox.classList.toggle("hidden", !ids.length);
+  const summary = () =>
+    ($("bodySummary").textContent = t("form.bodies", {
+      set: ids.filter((id) => Object.hasOwn(bodies, id)).length,
+      total: ids.length,
+    }));
+  summary();
+  el.bodyList.replaceChildren();
+  for (const id of ids) {
+    const row = document.createElement("label");
+    row.className = "alias-row window-row body-row";
+    const name = document.createElement("span");
+    name.className = "from";
+    name.textContent = id;
+    name.title = id;
+    const input = document.createElement("input");
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.value = Object.hasOwn(bodies, id) ? JSON.stringify(bodies[id]) : "";
+    input.placeholder = "{}";
+    input.setAttribute("aria-label", t("form.bodyAria", { model: id }));
+    input.addEventListener("input", () => {
+      const value = parseBody(input.value);
+      input.setAttribute("aria-invalid", String(Number.isNaN(value)));
+      if (value && Object.keys(value).length) bodies[id] = value;
+      else delete bodies[id];
+      summary();
+    });
+    row.append(name, input);
+    el.bodyList.append(row);
   }
 }
 
@@ -1755,8 +1809,16 @@ async function fetchModels() {
       renderWindows();
       renderPicker();
       renderNotice();
-      if (picker.length) el.pickerBox.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      else toast(t("toast.fetchEmpty"), "error");
+      // What "Load models" left out and why (ADR-030).
+      const hidden = [
+        fetched.notChat ? t("picker.hiddenNotChat", { n: fetched.notChat }) : "",
+        fetched.free ? t("picker.hiddenFree", { n: fetched.free }) : "",
+      ].filter(Boolean);
+      const note = hidden.length ? t("toast.fetchHidden", { list: hidden.join("; ") }) : "";
+      if (picker.length) {
+        el.pickerBox.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        if (note) toast(note);
+      } else toast([t("toast.fetchEmpty"), note].filter(Boolean).join(". "), "error");
     } catch (exc) {
       toast(t("toast.fetchError", { error: formatError(exc) }), "error");
     }
@@ -1820,7 +1882,15 @@ function toggleModel(id) {
 async function testProvider() {
   await busy(el.testBtn, t("form.testing"), async () => {
     try {
-      toast(await invoke("test_provider", { input: probeInput() }), "good");
+      const form = formEpoch;
+      const tested = await invoke("test_provider", { input: probeInput() });
+      // Local Ollama: the window of the loaded model goes into the form (ADR-030).
+      if (tested.window > 0 && form === formEpoch) {
+        windows[bareId(tested.model)] = tested.window;
+        renderWindows();
+        renderNotice();
+      }
+      toast(tested.message, "good");
     } catch (exc) {
       toast(t("toast.testError", { error: formatError(exc) }), "error");
     }
@@ -1878,6 +1948,13 @@ async function saveProviderOnce() {
     el.windowBox.open = true;
     bad.focus();
     toast(t("toast.windowBad"), "error");
+    return;
+  }
+  const badBody = el.bodyList.querySelector('[aria-invalid="true"]');
+  if (badBody) {
+    el.bodyBox.open = true;
+    badBody.focus();
+    toast(t("toast.bodyBad"), "error");
     return;
   }
   const provider = formProvider();

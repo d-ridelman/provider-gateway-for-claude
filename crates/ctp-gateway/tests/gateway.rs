@@ -44,6 +44,18 @@ async fn text_body(response: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+/// Requests to the model, without the gateway's `GET /api/ps`: a mock on 127.0.0.1 is a local
+/// provider, and the gateway first asks whether it is Ollama (ADR-030).
+async fn posts(server: &MockServer) -> Vec<wiremock::Request> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() != "/api/ps")
+        .collect()
+}
+
 #[tokio::test]
 async fn non_stream_openai_is_translated() {
     let upstream = MockServer::start().await;
@@ -378,7 +390,7 @@ async fn retries_once_with_smaller_max_tokens() {
     let body = json_body(response).await;
     assert_eq!(body["content"][0]["text"], "ok");
     // Повтор уходит именно с уменьшенным пределом, а не с теми же 4096.
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     assert_eq!(requests.len(), 2);
     let limit = |body: &[u8]| {
         let value: Value = serde_json::from_slice(body).unwrap();
@@ -434,7 +446,7 @@ async fn anthropic_passthrough_keeps_headers_and_body() {
     assert_eq!(body["content"][0]["type"], "thinking");
     assert_eq!(body["content"][0]["thinking"], "pondering");
 
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     let last = requests.last().unwrap();
     assert_eq!(last.headers.get("anthropic-version").unwrap(), "2023-06-01");
     assert_eq!(
@@ -625,7 +637,7 @@ async fn tools_are_forwarded_to_openai() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     let sent: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(sent["tools"][0]["type"], "function");
     assert_eq!(sent["tools"][0]["function"]["name"], "ping");
@@ -700,7 +712,7 @@ async fn probe_lists_openai_models_with_bearer() {
         "api_key": "sk-upstream"
     }));
     let models = ctp_gateway::probe::list_models(&provider).await.unwrap();
-    assert_eq!(models, vec!["deepseek-v4", "gpt-5.2"]);
+    assert_eq!(models.ids, vec!["deepseek-v4", "gpt-5.2"]);
 }
 
 #[tokio::test]
@@ -722,7 +734,7 @@ async fn probe_lists_anthropic_models_with_limit_and_key() {
         "id": "a", "type": "anthropic", "base_url": upstream.uri(), "api_key": "sk-ant-x"
     }));
     let models = ctp_gateway::probe::list_models(&provider).await.unwrap();
-    assert_eq!(models, vec!["claude-sonnet-4-5"]);
+    assert_eq!(models.ids, vec!["claude-sonnet-4-5"]);
 }
 
 #[tokio::test]
@@ -1069,7 +1081,7 @@ async fn a_model_that_rejects_images_gets_the_request_without_them_and_is_rememb
     assert_eq!(first.status(), StatusCode::OK);
     let body = text_body(first).await;
     assert!(body.contains("\"text\":\"seen\""), "{body}");
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     // Отказ на запрос с картинкой и успех без неё.
     assert_eq!(requests.len(), 2);
     let retried = String::from_utf8_lossy(&requests[1].body).to_string();
@@ -1082,13 +1094,13 @@ async fn a_model_that_rejects_images_gets_the_request_without_them_and_is_rememb
     let second = app(state.clone()).oneshot(ask(65)).await.unwrap();
     assert_eq!(second.status(), StatusCode::OK);
     text_body(second).await;
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 4);
+    assert_eq!(posts(&upstream).await.len(), 4);
 
     // Теперь модель выучена: запрос уходит сразу без картинки, без лишнего отказа.
     let third = app(state).oneshot(ask(66)).await.unwrap();
     assert_eq!(third.status(), StatusCode::OK);
     text_body(third).await;
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 5);
+    assert_eq!(posts(&upstream).await.len(), 5);
 
     // Другая причина 400 (картинок нет) — ошибка как есть, без повторов.
     let plain = MockServer::start().await;
@@ -1107,7 +1119,7 @@ async fn a_model_that_rejects_images_gets_the_request_without_them_and_is_rememb
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(plain.received_requests().await.unwrap().len(), 1);
+    assert_eq!(posts(&plain).await.len(), 1);
 }
 
 const SSE_OK: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
@@ -1167,16 +1179,13 @@ async fn an_unexplained_400_climbs_the_ladder_one_step_at_a_time() {
         let response = app(state.clone()).oneshot(plain_ask()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert!(text_body(response).await.contains("\"text\":\"ok\""));
-        assert_eq!(
-            upstream.received_requests().await.unwrap().len(),
-            expected_total
-        );
+        assert_eq!(posts(&upstream).await.len(), expected_total);
     }
     // Выучено: поле убирается заранее.
     let response = app(state).oneshot(plain_ask()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     text_body(response).await;
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     assert_eq!(requests.len(), 5);
     assert!(!String::from_utf8_lossy(&requests[4].body).contains("reasoning_effort"));
 }
@@ -1205,10 +1214,7 @@ async fn only_the_step_that_made_the_difference_is_learned() {
         let response = app(state.clone()).oneshot(with_image()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         text_body(response).await;
-        assert_eq!(
-            upstream.received_requests().await.unwrap().len(),
-            expected_total
-        );
+        assert_eq!(posts(&upstream).await.len(), expected_total);
     }
     assert_eq!(
         state.profiles.snapshot(),
@@ -1221,7 +1227,7 @@ async fn only_the_step_that_made_the_difference_is_learned() {
     let response = app(state).oneshot(with_image()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     text_body(response).await;
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     assert_eq!(requests.len(), 7);
     let last = String::from_utf8_lossy(&requests[6].body);
     assert!(last.contains("image_url"));
@@ -1250,7 +1256,7 @@ async fn a_422_that_echoes_the_request_still_climbs_the_ladder() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(text_body(response).await.contains("\"text\":\"ok\""));
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+    assert_eq!(posts(&upstream).await.len(), 2);
 }
 
 #[tokio::test]
@@ -1349,7 +1355,7 @@ async fn context_overflow_becomes_anthropics_prompt_too_long_without_the_ladder(
         "{body}"
     );
     // Это не капризы модели: лесенка не гоняется, запрос один.
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+    assert_eq!(posts(&upstream).await.len(), 1);
 }
 
 #[tokio::test]
@@ -1405,7 +1411,7 @@ async fn desktop_user_agent_does_not_reach_the_provider() {
             .insert("user-agent", sent.parse().unwrap());
         let response = app(state.clone()).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let got = upstream.received_requests().await.unwrap();
+        let got = posts(&upstream).await;
         assert_eq!(
             got.last().unwrap().headers["user-agent"],
             expected,
@@ -1428,7 +1434,7 @@ async fn desktop_user_agent_does_not_reach_the_provider() {
         }));
         let response = app(state.clone()).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let got = upstream.received_requests().await.unwrap();
+        let got = posts(&upstream).await;
         let body: Value = serde_json::from_slice(&got.last().unwrap().body).unwrap();
         assert_eq!(body["system"][0]["text"], billing(expected), "{sent}");
         // Only the attribution block is touched.
@@ -1489,7 +1495,7 @@ async fn provider_headers_replace_claudes_and_the_retry_headers_come_back() {
     ] {
         assert_eq!(response.headers()[name], value, "{name}");
     }
-    let sent = &upstream.received_requests().await.unwrap()[0];
+    let sent = &posts(&upstream).await[0];
     let versions: Vec<_> = sent.headers.get_all("anthropic-version").iter().collect();
     assert_eq!(versions, ["2023-01-01"]);
     assert!(sent.headers.get("anthropic-beta").is_none());
@@ -1538,11 +1544,11 @@ async fn a_ladder_that_helps_nothing_cools_down_and_forgets_nothing() {
     let response = app(state.clone()).oneshot(plain_ask()).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     // Основной запрос и упрощённый без `reasoning_effort`; дальше шагов нет.
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+    assert_eq!(posts(&upstream).await.len(), 2);
     // Остужение: следующий отказ той же модели — без лесенки.
     let again = app(state.clone()).oneshot(plain_ask()).await.unwrap();
     assert_eq!(again.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
+    assert_eq!(posts(&upstream).await.len(), 3);
     assert!(state.profiles.snapshot().is_empty());
 }
 
@@ -1597,8 +1603,7 @@ async fn repeated_tool_names_are_sent_once() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     text_body(response).await;
-    let sent: Value =
-        serde_json::from_slice(&upstream.received_requests().await.unwrap()[0].body).unwrap();
+    let sent: Value = serde_json::from_slice(&posts(&upstream).await[0].body).unwrap();
     assert_eq!(sent["tools"].as_array().unwrap().len(), 1);
 }
 
@@ -1829,7 +1834,7 @@ async fn a_provider_that_refuses_reasoning_content_gets_the_request_without_it()
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     assert_eq!(requests.len(), 2);
     assert!(
         String::from_utf8_lossy(&requests[0].body).contains("\"reasoning_content\":\"plan A\"")
@@ -1891,7 +1896,7 @@ async fn a_provider_that_needs_reasoning_content_keeps_it_while_the_ladder_goes_
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     let last = String::from_utf8_lossy(&requests.last().unwrap().body).to_string();
     assert!(
         last.contains("reasoning_content"),
@@ -1936,7 +1941,7 @@ async fn a_provider_that_refuses_the_field_and_a_picture_gets_both_taken_out() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     let last = String::from_utf8_lossy(&requests.last().unwrap().body).to_string();
     assert!(
         !last.contains("image_url") && !last.contains("reasoning_content"),
@@ -1967,11 +1972,11 @@ async fn when_only_the_reasoning_field_was_tried_and_nothing_helps_the_model_coo
     let first = app(state.clone()).oneshot(ask()).await.unwrap();
     assert_eq!(first.status(), StatusCode::BAD_REQUEST);
     // The original request and one without the field.
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+    assert_eq!(posts(&upstream).await.len(), 2);
     let second = app(state.clone()).oneshot(ask()).await.unwrap();
     assert_eq!(second.status(), StatusCode::BAD_REQUEST);
     // Cooled down: one request, no ladder.
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
+    assert_eq!(posts(&upstream).await.len(), 3);
 }
 
 /// The history after Claude Code's "strip": the old thinking is taken out.
@@ -2038,11 +2043,7 @@ async fn claude_codes_replayed_thinking_probe_costs_the_openai_path_one_call_per
                 body["error"]["type"], "invalid_request_error",
                 "{block} {turn}"
             );
-            assert_eq!(
-                upstream.received_requests().await.unwrap().len(),
-                calls,
-                "{block} {turn}"
-            );
+            assert_eq!(posts(&upstream).await.len(), calls, "{block} {turn}");
         }
     }
 }
@@ -2087,11 +2088,7 @@ async fn claude_codes_replayed_thinking_probe_reaches_an_anthropic_type_provider
             // The bytes wiremock sent: `set_body_json` writes compact JSON, as `to_string` does.
             assert_eq!(text_body(response).await, refusal.to_string(), "{turn}");
         }
-        assert_eq!(
-            upstream.received_requests().await.unwrap().len(),
-            calls,
-            "{turn}"
-        );
+        assert_eq!(posts(&upstream).await.len(), calls, "{turn}");
     }
 }
 
@@ -2119,9 +2116,7 @@ async fn a_screenshot_in_a_tool_result_reaches_the_model_as_a_picture() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let sent: Value = upstream.received_requests().await.unwrap()[0]
-        .body_json()
-        .unwrap();
+    let sent: Value = posts(&upstream).await[0].body_json().unwrap();
     let messages = sent["messages"].as_array().unwrap();
     let tool = messages.iter().position(|m| m["role"] == "tool").unwrap();
     let text = messages[tool]["content"].as_str().unwrap();
@@ -2169,7 +2164,7 @@ async fn a_screenshot_from_a_tool_is_dropped_for_a_model_that_rejects_images() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     assert_eq!(requests.len(), 2);
     let retried = String::from_utf8_lossy(&requests[1].body).to_string();
     assert!(!retried.contains("image_url"));
@@ -2234,8 +2229,7 @@ async fn anthropic_provider_gets_no_advisor_tool_or_blocks() {
     .await
     .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let sent: Value =
-        serde_json::from_slice(&upstream.received_requests().await.unwrap()[0].body).unwrap();
+    let sent: Value = serde_json::from_slice(&posts(&upstream).await[0].body).unwrap();
     assert_eq!(sent["tools"].as_array().unwrap().len(), 1);
     assert_eq!(sent["tools"][0]["name"], "Read");
     assert_eq!(
@@ -2265,7 +2259,7 @@ async fn openai_provider_gets_no_advisor_function_or_calls() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     let with_read: Value = serde_json::from_slice(&requests[0].body).unwrap();
     let names: Vec<&str> = with_read["tools"]
         .as_array()
@@ -2349,7 +2343,7 @@ async fn an_echoing_422_does_not_cut_max_tokens_to_a_number_from_the_echo() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     text_body(response).await;
-    let requests = upstream.received_requests().await.unwrap();
+    let requests = posts(&upstream).await;
     assert_eq!(requests.len(), 2);
     let retried: Value = serde_json::from_slice(&requests[1].body).unwrap();
     assert!(retried.get("reasoning_effort").is_none());
@@ -2510,11 +2504,7 @@ async fn the_backup_model_answers_when_the_main_one_gives_no_usable_answer() {
         );
         // The client asked for its own model and must see it, not the backup's.
         assert_eq!(body["model"], "claude-p-00000000", "status {status}");
-        assert_eq!(
-            backup.received_requests().await.unwrap().len(),
-            1,
-            "status {status}"
-        );
+        assert_eq!(posts(&backup).await.len(), 1, "status {status}");
     }
 }
 
@@ -2597,11 +2587,7 @@ async fn request_errors_do_not_move_to_the_backup() {
         .unwrap();
 
         assert_eq!(response.status().as_u16(), status, "status {status}");
-        assert_eq!(
-            backup.received_requests().await.unwrap().len(),
-            0,
-            "status {status}"
-        );
+        assert_eq!(posts(&backup).await.len(), 0, "status {status}");
     }
 }
 
@@ -2638,13 +2624,9 @@ async fn a_lasting_400_on_the_openai_path_does_not_move_to_the_backup() {
             "invalid_request_error",
             "{turn}"
         );
-        assert_eq!(
-            primary.received_requests().await.unwrap().len(),
-            calls,
-            "{turn}"
-        );
+        assert_eq!(posts(&primary).await.len(), calls, "{turn}");
     }
-    assert_eq!(backup.received_requests().await.unwrap().len(), 0);
+    assert_eq!(posts(&backup).await.len(), 0);
 }
 
 #[tokio::test]
@@ -2662,7 +2644,7 @@ async fn without_a_backup_a_refusal_stays_a_refusal() {
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 529);
-    assert_eq!(primary.received_requests().await.unwrap().len(), 1);
+    assert_eq!(posts(&primary).await.len(), 1);
 }
 
 #[derive(Clone, Default)]
@@ -2737,7 +2719,7 @@ async fn both_failing_models_leave_the_main_error_and_no_keys_anywhere() {
     let text = body.to_string();
     assert!(!text.contains("sk-primary-key"), "{text}");
     assert!(!text.contains("sk-backup-key"), "{text}");
-    assert_eq!(backup.received_requests().await.unwrap().len(), 1);
+    assert_eq!(posts(&backup).await.len(), 1);
     assert!(logged.contains("trying the backup"), "{logged}");
     assert!(logged.contains("both the model and the backup"), "{logged}");
     assert!(!logged.contains("sk-primary-key"), "{logged}");
@@ -2815,7 +2797,7 @@ async fn a_stream_that_already_started_is_not_moved_to_the_backup() {
     .unwrap();
     let body = text_body(response).await;
     assert!(body.contains("\"type\":\"error\""), "{body}");
-    assert_eq!(backup.received_requests().await.unwrap().len(), 0);
+    assert_eq!(posts(&backup).await.len(), 0);
 }
 
 #[tokio::test]
@@ -2838,7 +2820,7 @@ async fn the_backup_is_not_called_when_it_is_the_same_route() {
     }));
     let response = app(state).oneshot(ask("claude-p-00000000")).await.unwrap();
     assert_eq!(response.status().as_u16(), 529);
-    assert_eq!(primary.received_requests().await.unwrap().len(), 1);
+    assert_eq!(posts(&primary).await.len(), 1);
 }
 
 #[tokio::test]
@@ -2871,7 +2853,7 @@ async fn a_critic_request_falls_back_and_a_request_for_the_backup_does_not() {
     let body = json_body(response).await;
     assert_eq!(body["content"][0]["text"], "critic backup");
     assert_eq!(body["model"], "claude-critic-22222222");
-    assert_eq!(backup.received_requests().await.unwrap().len(), 1);
+    assert_eq!(posts(&backup).await.len(), 1);
 
     // A request that already goes to the backup is not retried anywhere.
     let primary = MockServer::start().await;
@@ -2897,8 +2879,8 @@ async fn a_critic_request_falls_back_and_a_request_for_the_backup_does_not() {
     .await
     .unwrap();
     assert_eq!(response.status().as_u16(), 529);
-    assert_eq!(primary.received_requests().await.unwrap().len(), 0);
-    assert_eq!(backup.received_requests().await.unwrap().len(), 1);
+    assert_eq!(posts(&primary).await.len(), 0);
+    assert_eq!(posts(&backup).await.len(), 1);
 }
 
 #[tokio::test]
@@ -2948,8 +2930,7 @@ async fn the_backup_gets_the_request_in_its_own_shape_and_effort_ceiling() {
         json_body(response).await["content"][0]["text"],
         "from anthropic backup"
     );
-    let sent: Value =
-        serde_json::from_slice(&backup.received_requests().await.unwrap()[0].body).unwrap();
+    let sent: Value = serde_json::from_slice(&posts(&backup).await[0].body).unwrap();
     assert_eq!(sent["model"], "backup-model");
     assert_eq!(sent["output_config"]["effort"], "high");
     assert!(sent.get("reasoning_effort").is_none());
@@ -2999,8 +2980,7 @@ async fn the_backup_gets_the_request_in_its_own_shape_and_effort_ceiling() {
         json_body(response).await["content"][0]["text"],
         "from openai backup"
     );
-    let sent: Value =
-        serde_json::from_slice(&backup.received_requests().await.unwrap()[0].body).unwrap();
+    let sent: Value = serde_json::from_slice(&posts(&backup).await[0].body).unwrap();
     assert_eq!(sent["model"], "backup-model");
     assert_eq!(sent["reasoning_effort"], "low");
     assert!(sent.get("output_config").is_none());
@@ -3060,5 +3040,232 @@ async fn local_routes_never_use_the_backup() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(backup.received_requests().await.unwrap().len(), 0);
+    assert_eq!(posts(&backup).await.len(), 0);
+}
+
+#[tokio::test]
+async fn an_error_inside_a_200_answer_keeps_the_providers_status() {
+    // OpenRouter answers 200 with `{"error": {"code": 429, …}}` when the model's provider refused.
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(wiremock::matchers::body_string_contains("\"stream\":true"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            "data: {\"error\":{\"code\":402,\"message\":\"Insufficient credits\"}}\n\n",
+            "text/event-stream",
+        ))
+        .with_priority(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"error": {"code": 429, "message": "Rate limit exceeded upstream"}}),
+        ))
+        .with_priority(10)
+        .mount(&upstream)
+        .await;
+    let state = state_with(&upstream.uri(), "openai", "m");
+    let ask = |stream: bool| {
+        post_messages(json!({
+            "model": "claude-p-00000000", "max_tokens": 32, "stream": stream,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+    };
+    let response = app(state.clone()).oneshot(ask(false)).await.unwrap();
+    assert_eq!(response.status().as_u16(), 429);
+    assert_eq!(
+        json_body(response).await["error"]["type"],
+        "rate_limit_error"
+    );
+    let body = text_body(app(state).oneshot(ask(true)).await.unwrap()).await;
+    assert!(body.contains("billing_error"), "{body}");
+}
+
+#[tokio::test]
+async fn a_413_with_pictures_is_retried_without_them_and_nothing_else() {
+    // OpenCode answers 413 to a big body with pictures: only the picture step may help.
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(wiremock::matchers::body_string_contains("image_url"))
+        .respond_with(
+            ResponseTemplate::new(413)
+                .set_body_json(json!({"error": {"message": "Request Entity Too Large"}})),
+        )
+        .with_priority(1)
+        .mount(&upstream)
+        .await;
+    answer_ok().mount(&upstream).await;
+    let response = app(effort_state(&upstream.uri()))
+        .oneshot(post_messages(json!({
+            "model": "claude-p-00000000", "max_tokens": 32, "stream": true,
+            "messages": [{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                             "data": screenshot_png(64, 64)}},
+                {"type": "text", "text": "what is this"}
+            ]}]
+        })))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    text_body(response).await;
+    let sent = posts(&upstream).await;
+    assert_eq!(sent.len(), 2);
+    let retried = String::from_utf8_lossy(&sent[1].body).to_string();
+    assert!(!retried.contains("image_url"), "{retried}");
+    // The other steps of the ladder did not go along: the level is still there.
+    assert!(retried.contains("reasoning_effort"), "{retried}");
+
+    // Without pictures a 413 stays a 413, with no retries.
+    let plain = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(413).set_body_json(json!({"error": {"message": "too large"}})),
+        )
+        .mount(&plain)
+        .await;
+    let response = app(effort_state(&plain.uri()))
+        .oneshot(plain_ask())
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 413);
+    assert_eq!(posts(&plain).await.len(), 1);
+}
+
+async fn api_ps_calls(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == "/api/ps")
+        .count()
+}
+
+#[tokio::test]
+async fn a_request_longer_than_the_ollama_window_is_not_sent() {
+    // Ollama would cut the start of the conversation and answer 200 (ADR-030).
+    let ollama = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/ps"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": [
+            {"name": "qwen3:0.6b", "model": "qwen3:0.6b", "context_length": 4096}
+        ]})))
+        .mount(&ollama)
+        .await;
+    answer_ok().mount(&ollama).await;
+    let state = state_with(&format!("{}/v1", ollama.uri()), "openai", "qwen3:0.6b");
+    let ask = |text: String| {
+        post_messages(json!({
+            "model": "claude-p-00000000", "max_tokens": 32, "stream": true,
+            "messages": [{"role": "user", "content": text}]
+        }))
+    };
+    let response = app(state.clone())
+        .oneshot(ask("word ".repeat(20_000)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("prompt is too long: ") && message.ends_with(" tokens > 4096 maximum"),
+        "{message}"
+    );
+    assert!(posts(&ollama).await.is_empty());
+
+    // A short one goes, and the window is not asked for again.
+    let response = app(state).oneshot(ask("hi".into())).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    text_body(response).await;
+    assert_eq!(posts(&ollama).await.len(), 1);
+    assert_eq!(api_ps_calls(&ollama).await, 1);
+
+    // Not Ollama (no `/api/ps`): requests go as before, asked once, not every time.
+    let other = MockServer::start().await;
+    answer_ok().mount(&other).await;
+    let state = state_with(&other.uri(), "openai", "local-model");
+    for _ in 0..2 {
+        let response = app(state.clone())
+            .oneshot(ask("word ".repeat(20_000)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        text_body(response).await;
+    }
+    assert_eq!(posts(&other).await.len(), 2);
+    assert_eq!(api_ps_calls(&other).await, 1);
+}
+
+#[tokio::test]
+async fn request_fields_reach_only_their_model_on_both_paths() {
+    // ADR-029: pin one OpenRouter model to an endpoint without touching its neighbours.
+    let openai = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}]
+        })))
+        .mount(&openai)
+        .await;
+    let anthropic = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        })))
+        .mount(&anthropic)
+        .await;
+    let pin = json!({"provider": {"only": ["primeintellect/flex"]}, "service_tier": "flex"});
+    let file: ProvidersFile = serde_json::from_value(json!({"providers": [
+        {"id": "or", "type": "openai", "base_url": openai.uri(), "api_key": "k",
+         "models": {"claude-or-00000001": "qwen/qwen4-35b-a3b", "claude-or-00000002": "other"},
+         "extra_body": {"service_tier": "auto", "x": 1},
+         "model_extra_body": {"qwen/qwen4-35b-a3b": pin}},
+        {"id": "an", "type": "anthropic", "base_url": anthropic.uri(), "api_key": "k",
+         "models": {"claude-an-00000001": "m"},
+         "modelExtraBody": {"m[1m]": {"provider": {"sort": "price"}}}}
+    ]}))
+    .unwrap();
+    let state = AppState::new(
+        ModelRouter::new(file).unwrap(),
+        "local-token".into(),
+        false,
+        "user:inference".into(),
+    )
+    .unwrap();
+    for model in [
+        "claude-or-00000001",
+        "claude-or-00000002",
+        "claude-an-00000001",
+    ] {
+        let response = app(state.clone())
+            .oneshot(post_messages(json!({
+                "model": model, "max_tokens": 32,
+                "messages": [{"role": "user", "content": "hi"}]
+            })))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{model}");
+    }
+    let sent: Vec<Value> = posts(&openai)
+        .await
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(sent[0]["provider"], pin["provider"]);
+    // The model's fields over the provider's; the provider's own stay.
+    assert_eq!(sent[0]["service_tier"], "flex");
+    assert_eq!(sent[0]["x"], 1);
+    assert!(sent[1].get("provider").is_none(), "{}", sent[1]);
+    assert_eq!(sent[1]["service_tier"], "auto");
+    let passed: Value = serde_json::from_slice(&posts(&anthropic).await[0].body).unwrap();
+    assert_eq!(passed["provider"], json!({"sort": "price"}));
+    assert_eq!(passed["model"], "m");
 }

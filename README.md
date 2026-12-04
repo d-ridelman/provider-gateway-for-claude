@@ -36,7 +36,7 @@ Claude Desktop can run in third-party inference mode and Claude Code can talk to
 
 ## Features
 
-- Any number of providers, each with its own key, models and reasoning-level ceiling. Templates for OpenAI, OpenRouter, OpenCode Go and Zen, DeepSeek, Gemini, Anthropic, Ollama, llama.cpp and LM Studio.
+- Any number of providers, each with its own key, models and reasoning-level ceiling. Templates for OpenAI, OpenRouter, OpenCode Go and Zen (each also through its Anthropic API), DeepSeek, Gemini, Anthropic, Ollama, Ollama Cloud, llama.cpp and LM Studio.
 - **Load models from the provider**, with hints from the open [OpenCode model catalog](https://models.dev): readable names, 1M-context models and supported reasoning levels are filled in for you.
 - **Test connection** sends one real request through the gateway and shows the answer.
 - **MCP tools on demand.** Claude Code finds MCP tools with its own tool search, as the regular Claude does, instead of sending hundreds of tool schemas on every turn: with a few connectors a turn takes tens of thousands of tokens instead of 150–200 thousand. Works in the console and in the Code tab of Claude Desktop.
@@ -96,6 +96,14 @@ A portable `.exe` is attached to each release as well. Its built-in update runs 
 ### Reasoning levels
 
 Set **Max reasoning level** on a provider and Claude offers a level picker for its models. The gateway passes the chosen level as `reasoning_effort` (OpenAI-compatible) or `output_config.effort` (Anthropic), capped at the maximum. **Default level** is used when Claude sends none, for example Claude Code without `--effort`.
+
+### Request fields
+
+The provider form's **Request fields** block takes a JSON object per model; it goes into the body of every request to that model. On OpenRouter it pins a model to one endpoint and tier: `{"provider":{"only":["primeintellect/flex"]},"service_tier":"flex"}` (the endpoint names are on the model's page). The provider's other models are not affected, and **Check** sends the fields too. For `opencode.ai` and `openrouter.ai` the gateway already sends what they ask for: usage in the stream, the session ID and OpenRouter's app attribution.
+
+### Local Ollama
+
+Without a GPU Ollama gives a model a 4096-token window and silently drops the start of a longer conversation. The gateway reads the loaded model's window from Ollama and answers a longer request as Anthropic does, so Claude Code compacts instead of losing its instructions. Claude Code's system prompt alone is larger than 4K: raise **Context length** in Ollama's settings (or set `OLLAMA_CONTEXT_LENGTH`) to 64K or more. **Check** fills the model's window into the form.
 
 ### Main model for Claude Code
 

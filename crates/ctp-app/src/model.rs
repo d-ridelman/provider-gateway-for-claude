@@ -184,6 +184,10 @@ pub struct ProviderRow {
     /// руками. От него считается окно сжатия (ADR-025).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub windows: BTreeMap<String, u64>,
+    /// Поля тела запроса по модели (ID без `[1m]` → объект), например закрепление эндпоинта
+    /// OpenRouter (ADR-029).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bodies: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
 }
 
 fn default_kind() -> String {
@@ -243,6 +247,7 @@ pub struct UiProvider {
     pub default_effort: Option<String>,
     pub labels: BTreeMap<String, String>,
     pub windows: BTreeMap<String, u64>,
+    pub bodies: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -300,6 +305,18 @@ pub struct LaunchResult {
 pub struct FetchedModels {
     pub ids: Vec<String>,
     pub catalog: crate::catalog::Hints,
+    /// Скрыто: не для чата и бесплатные OpenCode Zen (ADR-030).
+    pub not_chat: usize,
+    pub free: usize,
+}
+
+/// Ответ «Проверить»: текст и окно модели у локальной Ollama, если оно известно.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tested {
+    pub message: String,
+    pub model: String,
+    pub window: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

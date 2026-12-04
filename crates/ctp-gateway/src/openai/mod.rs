@@ -60,7 +60,9 @@ async fn send(
             Ok(response) => response,
             Err(exc) => {
                 warn!(provider = %provider.id, error = %exc, "OpenAI upstream: network");
-                return Err(Failure::Network(exc.to_string()));
+                return Err(Failure::Network(crate::upstream::network_text(
+                    &exc, provider,
+                )));
             }
         };
         if response.status().is_success() {
@@ -118,7 +120,8 @@ async fn send(
             continue;
         }
         let reason = error::clean_error_text(&text, &provider.api_key);
-        if adapt::adaptable(status, &text) && !state.profiles.cooling(&key) {
+        let images_only = adapt::image_refusal(status, &text);
+        if (images_only || adapt::adaptable(status, &text)) && !state.profiles.cooling(&key) {
             // Запрос без рассуждения всё равно не прошёл: поле нужно этому провайдеру (DeepSeek),
             // а отказ — по другой причине. Поле возвращается, иначе остальные ступени пробовались
             // бы на запросе, который сломан заведомо.
@@ -126,10 +129,19 @@ async fn send(
                 request::restore_reasoning(payload, saved);
                 applied.retain(|step| *step != adapt::Step::Reasoning);
             }
-            while rung < adapt::LADDER.len() {
-                let step = adapt::LADDER[rung];
-                rung += 1;
-                if known.contains(&step) {
+            // Отказ из-за картинок пробует только их ступень и не сдвигает лесенку: на следующий
+            // неясный 400 остальные ступени ещё пробуются.
+            let mut next = rung;
+            while next < adapt::LADDER.len() {
+                let step = adapt::LADDER[next];
+                next += 1;
+                if images_only && step != adapt::Step::Images {
+                    continue;
+                }
+                if !images_only {
+                    rung = next;
+                }
+                if known.contains(&step) || (images_only && applied.contains(&step)) {
                     continue;
                 }
                 if step == adapt::Step::Images {
@@ -255,8 +267,9 @@ pub(crate) async fn messages(
             Err(_) => return Err(Failure::Body("provider returned non-JSON".into())),
         };
         if value.get("error").is_some() {
+            // Ошибка в теле ответа 200 (OpenRouter): статус — из её кода, а не 200 → 502.
             return Err(Failure::Status {
-                status: status.as_u16(),
+                status: error::body_status(&value, status.as_u16()),
                 text,
                 retry_after: None,
                 raw: None,
@@ -294,8 +307,9 @@ pub(crate) async fn messages(
             Err(_) => return Err(Failure::Body("provider returned non-JSON".into())),
         };
         if value.get("error").is_some() {
+            // Ошибка в теле ответа 200 (OpenRouter): статус — из её кода, а не 200 → 502.
             return Err(Failure::Status {
-                status: status.as_u16(),
+                status: error::body_status(&value, status.as_u16()),
                 text,
                 retry_after: None,
                 raw: None,

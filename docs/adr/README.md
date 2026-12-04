@@ -57,3 +57,5 @@
 | [026](026-instructions-and-memory-in-the-copy.md) | «Инструкции» и «Память» в панели сессии копии — как в 1p | Accepted |
 | [027](027-1p-features-in-the-copy.md) | Локальные функции 1p в копии: «Закрепить», «Переместить в раздел», «Плагины» | Accepted |
 | [028](028-shortcut-icon-per-version.md) | Ярлыки PGC берут значок из файла своей версии: кнопка на панели не залипает | Accepted |
+| [029](029-request-fields-per-model.md) | Поля запроса по модели: закрепить эндпоинт или тариф одной модели из окна | Accepted |
+| [030](030-provider-defaults-and-ollama-window.md) | Свои настройки OpenCode, OpenRouter и Ollama по адресу; окно Ollama проверяется до отправки | Accepted |

@@ -980,6 +980,7 @@ mod tests {
             chat_completions_url: None,
             max_tokens_field: None,
             extra_body: Default::default(),
+            model_body: Default::default(),
             include_usage: false,
             max_effort: None,
             default_effort: None,
