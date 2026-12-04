@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-04
+
 ### Added
 
 - **Pin and Move to section in a Code session's header menu, and Plugins in the left menu of the Claude copy.** Third-party mode builds Claude's interface from the same code as regular Claude but hides these: the session menu in the list already had pinning and sections, the header menu did not; the left menu showed Customize where regular Claude shows Plugins. The copy now has both header items; pins and sections are stored on this computer. Plugins turns on Claude's unified plugins interface as a whole, the way regular Claude shows plugins and connectors: the left menu item opens the same Customize page with Skills, Connectors and Plugins tabs. What needs an Anthropic account stays off: Artifacts and On-call in the Code tab, Meetings, Share, Send feedback, Continue in the cloud and Remote Control. The "Auto-compact at" picker of the context breakdown stays off too: it only sends `/autocompact`, which does not change the window of PGC sessions with a 1M window; the compaction window field does. If a new Claude version moves these places, the copy is built without the items that no longer fit, and the Code tab line in Settings names them (ADR-027).
@@ -256,7 +258,8 @@ The first public release.
 - Updates from GitHub Releases, verified with the signing key built into the app.
 - Provider keys in Windows Credential Manager; the gateway requires a local token.
 
-[Unreleased]: https://github.com/d-ridelman/provider-gateway-for-claude/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/d-ridelman/provider-gateway-for-claude/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.7
 [0.2.6]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.6
 [0.2.5]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.5
 [0.2.4]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.4
