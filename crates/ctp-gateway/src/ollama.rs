@@ -94,11 +94,17 @@ async fn fetch(client: &reqwest::Client, root: &str) -> Result<Option<HashMap<St
     Ok(parse_ps(&text))
 }
 
-/// Окно модели, если провайдер — локальная Ollama и модель загружена. Ошибки опроса не мешают
-/// запросу: без окна он уходит как раньше.
-pub async fn window(state: &AppState, provider: &Provider, model: &str) -> Option<u64> {
+/// Окно модели, если провайдер — локальная Ollama и модель была загружена. Ошибки опроса не
+/// мешают запросу: без окна он уходит как раньше. `recheck` — спросить `/api/ps`, даже если
+/// ответ свежий: перед отказом окно могло вырасти (подняли и перезапустили Ollama).
+pub async fn window(
+    state: &AppState,
+    provider: &Provider,
+    model: &str,
+    recheck: bool,
+) -> Option<u64> {
     let root = local_root(&provider.base_url)?;
-    {
+    if !recheck {
         let seen = state.ollama.0.lock().unwrap();
         if let Some(seen) = seen.get(&root) {
             match &seen.windows {
@@ -114,12 +120,23 @@ pub async fn window(state: &AppState, provider: &Provider, model: &str) -> Optio
     }
     // Не ответил вовсе (выключен, занят) — не запоминаем: проверка заработает со следующим.
     let fetched = fetch(&state.clients.json, &root).await.ok()?;
-    let window = fetched.as_ref().and_then(|windows| lookup(windows, model));
-    state.ollama.0.lock().unwrap().insert(
+    let mut seen = state.ollama.0.lock().unwrap();
+    // Модель после 5 минут простоя выгружается и пропадает из `/api/ps`, а загрузится снова с
+    // тем же окном: прежние окна остаются, новые их заменяют.
+    let windows = fetched.map(|fresh| {
+        let mut windows = seen
+            .remove(&root)
+            .and_then(|old| old.windows)
+            .unwrap_or_default();
+        windows.extend(fresh);
+        windows
+    });
+    let window = windows.as_ref().and_then(|windows| lookup(windows, model));
+    seen.insert(
         root,
         Seen {
             at: Instant::now(),
-            windows: fetched,
+            windows,
         },
     );
     window

@@ -2,6 +2,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Поля тела, которыми шлюз строит запрос: в полях модели они перетёрли бы маршрут (ADR-029).
+pub const GATEWAY_FIELDS: [&str; 5] = ["model", "messages", "system", "stream", "tools"];
+
 /// `PROVIDERS_JSON` — то, что лаунчер уже пишет для Python-шлюза.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ProvidersFile {
@@ -42,6 +45,7 @@ pub struct ProviderConfig {
     #[serde(default, alias = "extraBody")]
     pub extra_body: Option<serde_json::Map<String, Value>>,
     /// Поля тела для одной модели (ID без `[1m]` → объект), поверх `extra_body` (ADR-029).
+    /// Без [`GATEWAY_FIELDS`]: ими шлюз строит запрос.
     #[serde(default, alias = "modelExtraBody")]
     pub model_extra_body: BTreeMap<String, serde_json::Map<String, Value>>,
     /// Просить ли `stream_options.include_usage`; по умолчанию нет.

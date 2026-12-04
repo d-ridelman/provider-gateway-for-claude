@@ -363,6 +363,17 @@ impl ModelRouter {
 
 impl Provider {
     pub fn from_config(cfg: &ProviderConfig) -> anyhow::Result<Self> {
+        for (model, fields) in &cfg.model_extra_body {
+            if let Some(key) = fields
+                .keys()
+                .find(|key| ctp_core::config::GATEWAY_FIELDS.contains(&key.as_str()))
+            {
+                anyhow::bail!(
+                    "provider {:?}: model_extra_body of {model:?} sets {key:?}, which the gateway sets itself",
+                    cfg.id
+                );
+            }
+        }
         Ok(Self {
             id: cfg.id.clone(),
             name: cfg.name().to_string(),
@@ -554,9 +565,28 @@ mod tests {
         });
         assert_eq!(own.headers.len(), 2);
         assert_eq!(own.headers["http-referer"], "");
+        // Пустой не уходит и по OpenAI-пути.
+        let sent = crate::openai::upstream_headers(&own, None);
+        assert!(sent.get("http-referer").is_none(), "{sent:?}");
+        assert_eq!(sent["x-title"], "Мой");
         // Чужие домены, похожие по имени, — без умолчаний.
         let other = with("https://notopenrouter.ai/v1", &|_| {});
         assert!(other.headers.is_empty() && other.session_header.is_none());
+    }
+
+    #[test]
+    fn model_fields_cannot_take_the_gateways_own() {
+        let mut cfg = provider("p", "openai", vec![("a", "m")]);
+        let fields = |value: serde_json::Value| value.as_object().unwrap().clone();
+        cfg.model_extra_body.insert(
+            "m".into(),
+            fields(serde_json::json!({"provider": {"sort": "price"}})),
+        );
+        assert!(Provider::from_config(&cfg).is_ok());
+        cfg.model_extra_body
+            .insert("m".into(), fields(serde_json::json!({"model": "other"})));
+        let error = Provider::from_config(&cfg).err().unwrap().to_string();
+        assert!(error.contains("\"model\""), "{error}");
     }
 
     #[test]

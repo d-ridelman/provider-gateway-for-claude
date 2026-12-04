@@ -274,13 +274,17 @@ async fn attempt(
     body["model"] = json!(route.model);
     // Локальная Ollama обрежет то, что не влезло в окно, и ответит 200: такой запрос не
     // отправляем, а отвечаем как Anthropic на переполнение — Claude Code сожмёт (ADR-030).
-    if let Some(window) = crate::ollama::window(state, provider, &route.model).await {
+    // Отказ — `Failure`: у запасной он её неудача, и клиенту уходит отказ основной (ADR-023).
+    if let Some(window) = crate::ollama::window(state, provider, &route.model, false).await {
         let counted = body.clone();
         let tokens =
             tokio::task::spawn_blocking(move || ctp_core::tokens::count_json_tokens(&counted))
                 .await
                 .unwrap_or(0);
-        if tokens > window {
+        if tokens > window
+            && let Some(window) = crate::ollama::window(state, provider, &route.model, true).await
+            && tokens > window
+        {
             warn!(
                 provider = %provider.id,
                 model = %route.model,
@@ -288,11 +292,12 @@ async fn attempt(
                 window,
                 "longer than the Ollama window, not sent"
             );
-            return Ok(error::anthropic_error(
-                400,
-                "invalid_request_error",
-                format!("prompt is too long: {tokens} tokens > {window} maximum"),
-            ));
+            return Err(Failure::Status {
+                status: 400,
+                text: format!("prompt is too long: {tokens} tokens > {window} maximum"),
+                retry_after: None,
+                raw: None,
+            });
         }
     }
     if provider.kind == ProviderKind::Anthropic

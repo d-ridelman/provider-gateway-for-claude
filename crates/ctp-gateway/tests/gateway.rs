@@ -3097,17 +3097,18 @@ async fn a_413_with_pictures_is_retried_without_them_and_nothing_else() {
         .mount(&upstream)
         .await;
     answer_ok().mount(&upstream).await;
-    let response = app(effort_state(&upstream.uri()))
-        .oneshot(post_messages(json!({
+    let state = effort_state(&upstream.uri());
+    let ask = |size: u32| {
+        post_messages(json!({
             "model": "claude-p-00000000", "max_tokens": 32, "stream": true,
             "messages": [{"role": "user", "content": [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                             "data": screenshot_png(64, 64)}},
+                                             "data": screenshot_png(size, size)}},
                 {"type": "text", "text": "what is this"}
             ]}]
-        })))
-        .await
-        .unwrap();
+        }))
+    };
+    let response = app(state.clone()).oneshot(ask(64)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     text_body(response).await;
     let sent = posts(&upstream).await;
@@ -3116,6 +3117,16 @@ async fn a_413_with_pictures_is_retried_without_them_and_nothing_else() {
     assert!(!retried.contains("image_url"), "{retried}");
     // The other steps of the ladder did not go along: the level is still there.
     assert!(retried.contains("reasoning_effort"), "{retried}");
+
+    // A 413 is about the size of the body, not the model: retries like this teach nothing,
+    // and the next picture still goes to the model.
+    for size in [65, 66] {
+        let response = app(state.clone()).oneshot(ask(size)).await.unwrap();
+        text_body(response).await;
+    }
+    let sent = posts(&upstream).await;
+    assert_eq!(sent.len(), 6);
+    assert!(String::from_utf8_lossy(&sent[4].body).contains("image_url"));
 
     // Without pictures a 413 stays a 413, with no retries.
     let plain = MockServer::start().await;
@@ -3177,12 +3188,13 @@ async fn a_request_longer_than_the_ollama_window_is_not_sent() {
     );
     assert!(posts(&ollama).await.is_empty());
 
-    // A short one goes, and the window is not asked for again.
+    // A short one goes, and the window is not asked for again (the refusal asked twice: the
+    // second time to see whether the window grew).
     let response = app(state).oneshot(ask("hi".into())).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     text_body(response).await;
     assert_eq!(posts(&ollama).await.len(), 1);
-    assert_eq!(api_ps_calls(&ollama).await, 1);
+    assert_eq!(api_ps_calls(&ollama).await, 2);
 
     // Not Ollama (no `/api/ps`): requests go as before, asked once, not every time.
     let other = MockServer::start().await;
@@ -3198,6 +3210,186 @@ async fn a_request_longer_than_the_ollama_window_is_not_sent() {
     }
     assert_eq!(posts(&other).await.len(), 2);
     assert_eq!(api_ps_calls(&other).await, 1);
+}
+
+async fn mount_api_ps(server: &MockServer, models: Value) {
+    Mock::given(method("GET"))
+        .and(path("/api/ps"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "models": models })))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn the_ollama_window_outlives_an_unload_and_is_rechecked_before_a_refusal() {
+    let ollama = MockServer::start().await;
+    let loaded = json!([{"name": "qwen3:0.6b", "context_length": 4096}]);
+    mount_api_ps(&ollama, loaded).await;
+    answer_ok().mount(&ollama).await;
+    let state = state_with(&format!("{}/v1", ollama.uri()), "openai", "qwen3:0.6b");
+    let ask = |text: String| {
+        post_messages(json!({
+            "model": "claude-p-00000000", "max_tokens": 32, "stream": true,
+            "messages": [{"role": "user", "content": text}]
+        }))
+    };
+    let response = app(state.clone()).oneshot(ask("hi".into())).await.unwrap();
+    text_body(response).await;
+
+    // After 5 idle minutes Ollama unloads the model: `/api/ps` is empty, the window is the same.
+    ollama.reset().await;
+    mount_api_ps(&ollama, json!([])).await;
+    answer_ok().mount(&ollama).await;
+    let response = app(state.clone())
+        .oneshot(ask("word ".repeat(20_000)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(posts(&ollama).await.is_empty());
+
+    // The person raised the window and restarted Ollama: the refusal looks again and lets it go.
+    ollama.reset().await;
+    mount_api_ps(
+        &ollama,
+        json!([{"name": "qwen3:0.6b", "context_length": 32768}]),
+    )
+    .await;
+    answer_ok().mount(&ollama).await;
+    let response = app(state)
+        .oneshot(ask("word ".repeat(20_000)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    text_body(response).await;
+    assert_eq!(posts(&ollama).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_backup_ollama_too_small_for_the_request_returns_the_main_models_failure() {
+    // ADR-023: the backup's refusal must not turn a passing overload into a compaction.
+    let primary = MockServer::start().await;
+    mount_failure(
+        &primary,
+        "openai",
+        529,
+        json!({"error": {"message": "overloaded"}}),
+    )
+    .await;
+    let backup = MockServer::start().await;
+    mount_api_ps(
+        &backup,
+        json!([{"name": "backup-model", "context_length": 4096}]),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .respond_with(chat_reply("must not happen"))
+        .mount(&backup)
+        .await;
+    let response = app(pair_state(
+        &primary.uri(),
+        "openai",
+        &backup.uri(),
+        "openai",
+    ))
+    .oneshot(post_messages(json!({
+        "model": "claude-p-00000000", "max_tokens": 32,
+        "messages": [{"role": "user", "content": "word ".repeat(20_000)}]
+    })))
+    .await
+    .unwrap();
+    assert_eq!(response.status().as_u16(), 529);
+    assert_eq!(
+        json_body(response).await["error"]["type"],
+        "overloaded_error"
+    );
+    assert!(posts(&backup).await.is_empty());
+}
+
+#[tokio::test]
+async fn openrouter_and_opencode_defaults_reach_the_provider() {
+    // ADR-030. The host in `base_url` picks the defaults; `chat_completions_url` sends the
+    // request to the stub.
+    let upstream = MockServer::start().await;
+    answer_ok().mount(&upstream).await;
+    let chat = format!("{}/v1/chat/completions", upstream.uri());
+    let state = state_from(json!({"providers": [
+        {"id": "or", "type": "openai", "base_url": "https://openrouter.ai/api/v1",
+         "chat_completions_url": chat, "api_key": "k",
+         "models": {"claude-or-00000001": "qwen/qwen4-35b-a3b"}},
+        {"id": "oc", "type": "openai", "base_url": "https://opencode.ai/zen/v1",
+         "chat_completions_url": chat, "api_key": "k",
+         "models": {"claude-oc-00000001": "glm-5"}}
+    ]}));
+    for model in ["claude-or-00000001", "claude-oc-00000001"] {
+        let mut request = post_messages(json!({
+            "model": model, "max_tokens": 32, "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        }));
+        request
+            .headers_mut()
+            .insert("x-claude-code-session-id", "s-1".parse().unwrap());
+        let response = app(state.clone()).oneshot(request).await.unwrap();
+        text_body(response).await;
+    }
+    let sent = posts(&upstream).await;
+    let (router, zen) = (&sent[0], &sent[1]);
+    assert_eq!(
+        router.headers["http-referer"],
+        "https://github.com/d-ridelman/provider-gateway-for-claude"
+    );
+    assert_eq!(
+        router.headers["x-openrouter-title"],
+        "Provider Gateway for Claude"
+    );
+    assert_eq!(router.headers["x-session-id"], "s-1");
+    let body: Value = serde_json::from_slice(&router.body).unwrap();
+    assert!(body.get("stream_options").is_none(), "{body}");
+    assert_eq!(zen.headers["x-opencode-session"], "s-1");
+    assert!(zen.headers.get("http-referer").is_none());
+    let body: Value = serde_json::from_slice(&zen.body).unwrap();
+    assert_eq!(body["stream_options"]["include_usage"], true);
+}
+
+#[tokio::test]
+async fn opencode_quota_and_ollama_signin_answers_get_anthropics_words() {
+    // An ended OpenCode subscription: the payment card, not retries.
+    let opencode = MockServer::start().await;
+    mount_failure(
+        &opencode,
+        "openai",
+        429,
+        json!({"error": {"type": "GoUsageLimitError", "message": "limit"}}),
+    )
+    .await;
+    let response = app(state_with(&opencode.uri(), "openai", "glm-5"))
+        .oneshot(plain_ask())
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 402);
+    assert_eq!(json_body(response).await["error"]["type"], "billing_error");
+
+    // A cloud model of the local Ollama without a sign-in.
+    let ollama = MockServer::start().await;
+    mount_failure(
+        &ollama,
+        "openai",
+        401,
+        json!({"error": "unauthorized", "signin_url": "https://ollama.com/connect?x"}),
+    )
+    .await;
+    let response = app(state_with(
+        &format!("{}/v1", ollama.uri()),
+        "openai",
+        "gpt-oss:120b-cloud",
+    ))
+    .oneshot(plain_ask())
+    .await
+    .unwrap();
+    assert_eq!(response.status().as_u16(), 401);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["type"], "authentication_error");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.ends_with("run `ollama signin`"), "{message}");
 }
 
 #[tokio::test]

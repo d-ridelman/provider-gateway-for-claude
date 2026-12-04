@@ -242,7 +242,7 @@ pub fn clean_endpoint(mut row: ProviderRow) -> Result<ProviderRow, String> {
         if fields.is_empty() || !ids.contains(&model) {
             continue;
         }
-        let taken = ["model", "messages", "system", "stream", "tools"];
+        let taken = ctp_core::config::GATEWAY_FIELDS;
         if let Some(key) = fields.keys().find(|key| taken.contains(&key.as_str())) {
             return Err(tr!(
                 "Поля запроса {model}: поле «{key}» шлюз задаёт сам",

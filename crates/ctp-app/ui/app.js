@@ -77,6 +77,9 @@ let labels = {};
 let windows = {};
 // Request fields per model (ID → JSON object), e.g. an OpenRouter endpoint pin (ADR-029).
 let bodies = {};
+// Typed text that does not parse, per list and model: it survives re-renders (a model list
+// edit, "Load models", "Test") and keeps blocking saving.
+let drafts = { windows: {}, bodies: {} };
 // Grows when another provider opens: a late "Load models" answer won't reach a foreign form.
 let formEpoch = 0;
 // The form as rendered: compared with the current one to spot unsaved changes.
@@ -1199,6 +1202,7 @@ function renderForm() {
   labels = { ...(provider.labels ?? {}) };
   windows = { ...(provider.windows ?? {}) };
   bodies = { ...(provider.bodies ?? {}) };
+  drafts = { windows: {}, bodies: {} };
   renderWindows();
   el.maxEffortInput.value = provider.maxEffort ?? "";
   el.defaultEffortInput.value = provider.defaultEffort ?? "";
@@ -1691,15 +1695,20 @@ function renderWindows() {
     const input = document.createElement("input");
     input.spellcheck = false;
     input.autocomplete = "off";
-    input.value = windows[id] > 0 ? formatWindow(windows[id]) : "";
+    const draft = drafts.windows[id];
+    input.value = draft ?? (windows[id] > 0 ? formatWindow(windows[id]) : "");
+    input.setAttribute("aria-invalid", String(draft !== undefined));
     const oneM = models.some((m) => bareId(m) === id && /\[1m\]$/i.test(m));
     input.placeholder = oneM ? "1m" : t("form.windowUnknown");
     input.setAttribute("aria-label", t("form.windowAria", { model: id }));
     input.addEventListener("input", () => {
       const tokens = parseWindow(input.value);
-      input.setAttribute("aria-invalid", String(Number.isNaN(tokens)));
+      const bad = Number.isNaN(tokens);
+      input.setAttribute("aria-invalid", String(bad));
+      if (bad) drafts.windows[id] = input.value;
+      else delete drafts.windows[id];
       if (tokens > 0) windows[id] = tokens;
-      else delete windows[id];
+      else if (!bad) delete windows[id];
       $("windowSummary").textContent = t("form.windows", {
         known: ids.filter((other) => windows[other] > 0).length,
         total: ids.length,
@@ -1742,14 +1751,19 @@ function renderBodies(ids) {
     const input = document.createElement("input");
     input.spellcheck = false;
     input.autocomplete = "off";
-    input.value = Object.hasOwn(bodies, id) ? JSON.stringify(bodies[id]) : "";
+    const draft = drafts.bodies[id];
+    input.value = draft ?? (Object.hasOwn(bodies, id) ? JSON.stringify(bodies[id]) : "");
+    input.setAttribute("aria-invalid", String(draft !== undefined));
     input.placeholder = "{}";
     input.setAttribute("aria-label", t("form.bodyAria", { model: id }));
     input.addEventListener("input", () => {
       const value = parseBody(input.value);
-      input.setAttribute("aria-invalid", String(Number.isNaN(value)));
+      const bad = Number.isNaN(value);
+      input.setAttribute("aria-invalid", String(bad));
+      if (bad) drafts.bodies[id] = input.value;
+      else delete drafts.bodies[id];
       if (value && Object.keys(value).length) bodies[id] = value;
-      else delete bodies[id];
+      else if (!bad) delete bodies[id];
       summary();
     });
     row.append(name, input);
@@ -1887,6 +1901,7 @@ async function testProvider() {
       // Local Ollama: the window of the loaded model goes into the form (ADR-030).
       if (tested.window > 0 && form === formEpoch) {
         windows[bareId(tested.model)] = tested.window;
+        delete drafts.windows[bareId(tested.model)];
         renderWindows();
         renderNotice();
       }

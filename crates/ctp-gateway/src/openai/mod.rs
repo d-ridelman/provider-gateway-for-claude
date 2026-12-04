@@ -49,6 +49,8 @@ async fn send(
     let mut reasoning_tried = false;
     let mut reasoning_last = false;
     let mut first_refusal: Option<(u16, String)> = None;
+    // Картинки убраны из-за 413: это размер тела, а не модель, — такое не запоминается.
+    let mut too_large = false;
     'send: loop {
         let request = state
             .clients
@@ -78,9 +80,10 @@ async fn send(
                 } else {
                     &[]
                 };
-                if let Some(learned) = state
-                    .profiles
-                    .record_success_since(&key, flipped, images, started)
+                if !(too_large && flipped == adapt::Step::Images)
+                    && let Some(learned) = state
+                        .profiles
+                        .record_success_since(&key, flipped, images, started)
                 {
                     info!(
                         provider = %provider.id,
@@ -121,6 +124,7 @@ async fn send(
         }
         let reason = error::clean_error_text(&text, &provider.api_key);
         let images_only = adapt::image_refusal(status, &text);
+        too_large |= images_only && status == 413;
         if (images_only || adapt::adaptable(status, &text)) && !state.profiles.cooling(&key) {
             // Запрос без рассуждения всё равно не прошёл: поле нужно этому провайдеру (DeepSeek),
             // а отказ — по другой причине. Поле возвращается, иначе остальные ступени пробовались
@@ -422,10 +426,14 @@ pub(crate) fn upstream_headers(provider: &Provider, session: Option<&str>) -> He
         headers.insert(name, value);
     }
     for (name, value) in &provider.headers {
-        if let (Ok(name), Ok(value)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(value),
-        ) {
+        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+            warn!(header = %name, "invalid provider header skipped");
+            continue;
+        };
+        // Пустое значение выключает заголовок (атрибуцию OpenRouter), как на сквозном пути.
+        if value.is_empty() {
+            headers.remove(&name);
+        } else if let Ok(value) = HeaderValue::from_str(value) {
             headers.insert(name, value);
         } else {
             warn!(header = %name, "invalid provider header skipped");

@@ -73,7 +73,11 @@ pub async fn list_models(provider: &Provider) -> Result<Listed, String> {
             if let Some((name, value)) = provider.session_pair(None) {
                 request = request.header(name, value);
             }
-            for (name, value) in &provider.headers {
+            for (name, value) in provider
+                .headers
+                .iter()
+                .filter(|(_, value)| !value.is_empty())
+            {
                 request = request.header(name, value);
             }
             request
