@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 /// Файл перевода в папке настроек приложения.
 pub const TRANSLATION_FILE: &str = "claude-ru.json";
 /// Меняется, когда меняется сам патч: старые копии пересобираются.
-const PATCH_REV: u32 = 21;
+const PATCH_REV: u32 = 22;
 const BLOCK: usize = 4 * 1024 * 1024;
 const MARKER: &str = ".ctp-ru.json";
 
@@ -132,17 +132,17 @@ const MENU_PATCHES: [(&str, &str, &str); 2] = [
     ),
 ];
 
-/// Флаг интерфейса 1p (ADR-027), которого нет во вшитой карте флагов 3P: единый интерфейс
-/// плагинов — «Плагины» в левом меню вместо «Персонализации» (та же страница, плюс вкладка
-/// плагинов) и его же вид страниц коннекторов. Вставка рядом с флагом, который в карте 3P
-/// включён.
+/// Флаги интерфейса 1p (ADR-027), которых нет во вшитой карте флагов 3P: единый интерфейс
+/// плагинов (первый ключ) — «Плагины» в левом меню вместо «Персонализации» (та же страница,
+/// плюс вкладка плагинов) и его же вид страниц коннекторов; флаг экспорта (второй
+/// ключ) — «Экспорт» локальной сессии в zip. Вставка рядом с флагом, который в карте 3P включён.
 // shortcut: если Anthropic сама добавит флаг в карту 3P, ключ повторится и выиграет тот, что
 // дальше в карте; ловит `cedar_on_real_install` — тогда вставку убрать.
 const FLAGS_SET: &str = "1p flags";
 const FLAGS_PATCHES: [(&str, &str, &str); 1] = [(
-    "plugins",
+    "plugins and export",
     r#"574905726:\{rule:"always",value:!0\}"#,
-    r#"574905726:{rule:"always",value:!0},2406162393:{rule:"always",value:!0}"#,
+    r#"574905726:{rule:"always",value:!0},2406162393:{rule:"always",value:!0},1551835466:{rule:"always",value:!0}"#,
 )];
 
 /// Английские тексты интерфейса — вшитые `defaultMessage` (ключи `dynamic:<id>`):
@@ -391,8 +391,8 @@ pub fn menu_available(app_dir: &Path) -> Result<()> {
     menu_changes(&app_dir.join("resources").join("ion-dist.asar"), &[]).map(|_| ())
 }
 
-/// Ложится ли флаг «Плагинов» (ADR-027) на `app.asar` этой версии (без записи).
-pub fn plugins_available(app_dir: &Path) -> Result<()> {
+/// Ложатся ли флаги 1p — «Плагины» и «Экспорт» (ADR-027) — на `app.asar` этой версии (без записи).
+pub fn flags_available(app_dir: &Path) -> Result<()> {
     let app_asar = app_dir.join("resources").join("app.asar");
     set_changes(&app_asar, FLAGS_SET, &patch_list(&FLAGS_PATCHES)).map(|_| ())
 }
@@ -1861,7 +1861,7 @@ pub(crate) mod tests {
         assert_eq!(changes.len(), 1);
         let main = String::from_utf8_lossy(&changes[0].1);
         assert!(
-            main.contains(r#"574905726:{rule:"always",value:!0},2406162393:{rule:"always",value:!0},582263823:"#),
+            main.contains(r#"574905726:{rule:"always",value:!0},2406162393:{rule:"always",value:!0},1551835466:{rule:"always",value:!0},582263823:"#),
             "{main}"
         );
         // Другая карта (флага-якоря нет) — без правки, а не наугад.
@@ -1902,16 +1902,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn menu_and_plugins_are_checked_apart() {
+    fn menu_and_flags_are_checked_apart() {
         let dir = temp_dir("sets-1p");
         let app = cedar_app(&dir, true);
         menu_available(&app).unwrap();
-        plugins_available(&app).unwrap();
-        // Таблицы меню нет — «Плагины» от этого не пропадают.
+        flags_available(&app).unwrap();
+        // Таблицы меню нет — флаги 1p от этого не пропадают.
         let ion = app.join("resources").join("ion-dist.asar");
         sample_asar_full(&ion, LOCALES, EN_YO.as_bytes());
         assert!(menu_available(&app).is_err());
-        plugins_available(&app).unwrap();
+        flags_available(&app).unwrap();
         // Карты флагов нет — меню на месте.
         let app = cedar_app(&dir.join("no-flags"), true);
         write_asar(
@@ -1919,7 +1919,7 @@ pub(crate) mod tests {
             &[(".vite/build/index.pre.js".into(), CEDAR_CODE.into())],
         );
         menu_available(&app).unwrap();
-        assert!(plugins_available(&app).is_err());
+        assert!(flags_available(&app).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2559,14 +2559,16 @@ pub(crate) mod tests {
         cedar_available(&app, true).unwrap();
         host_cowork_available(&app).unwrap();
         menu_available(&app).unwrap();
-        plugins_available(&app).unwrap();
+        flags_available(&app).unwrap();
         // Флаг уже в карте 3P — вставка дала бы второй такой же ключ (см. FLAGS_PATCHES).
         let main = main_files(&app.join("resources").join("app.asar")).unwrap();
-        assert!(
-            !main
-                .iter()
-                .any(|(_, data)| data.windows(11).any(|w| w == b"2406162393:"))
-        );
+        for key in [&b"2406162393:"[..], b"1551835466:"] {
+            assert!(
+                !main
+                    .iter()
+                    .any(|(_, data)| data.windows(key.len()).any(|w| w == key))
+            );
+        }
         let ion = app.join("resources").join("ion-dist.asar");
         let (path, data) = english_texts(&ion, &[]).unwrap();
         assert!(data.windows(14).any(|w| w == b"Object.assign("));

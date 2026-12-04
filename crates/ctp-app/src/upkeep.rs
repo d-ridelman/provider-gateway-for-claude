@@ -710,10 +710,10 @@ pub fn check(config: &Config, config_dir: &Path, build_copy: bool) -> Check {
                 let env = crate::claude::copies_root()
                     .is_ok_and(|root| ruui::env_prelude_ok(&app, &root));
                 let cedar = ruui::cedar_available(&app, false).is_ok();
-                let (menu, plugins) = sets_1p(&app);
+                let (menu, flags) = sets_1p(&app);
                 check.push_optional(
-                    patches.folderless && env && cedar && menu && plugins,
-                    with_1p(code_tab_line(patches.folderless, env, cedar), menu, plugins),
+                    patches.folderless && env && cedar && menu && flags,
+                    with_1p(code_tab_line(patches.folderless, env, cedar), menu, flags),
                 );
             }
             Err(exc) => check.push(
@@ -1002,25 +1002,25 @@ fn code_tab_line(folderless: bool, env: bool, cedar: bool) -> String {
     }
 }
 
-/// Легли ли на эту версию наборы 1p (ADR-027): меню заголовка сессии и «Плагины». Наборы
-/// независимы, каждый в самопроверке — своим хвостом.
+/// Легли ли на эту версию наборы 1p (ADR-027): меню заголовка сессии и флаги («Плагины»,
+/// «Экспорт»). Наборы независимы, каждый в самопроверке — своим хвостом.
 fn sets_1p(app: &Path) -> (bool, bool) {
     (
         ruui::menu_available(app).is_ok(),
-        ruui::plugins_available(app).is_ok(),
+        ruui::flags_available(app).is_ok(),
     )
 }
 
 /// Хвосты строки вкладки Code для наборов 1p, которые не легли.
-fn with_1p(mut line: String, menu: bool, plugins: bool) -> String {
+fn with_1p(mut line: String, menu: bool, flags: bool) -> String {
     if !menu {
         line += &tr!(
             "; без «Закрепить» и «Переместить в раздел» в заголовке",
             "; no Pin and Move to section in the header"
         );
     }
-    if !plugins {
-        line += &tr!("; без «Плагинов»", "; no Plugins");
+    if !flags {
+        line += &tr!("; без «Плагинов» и «Экспорта»", "; no Plugins and Export");
     }
     line
 }
@@ -1029,7 +1029,7 @@ fn with_1p(mut line: String, menu: bool, plugins: bool) -> String {
 /// (ADR-027).
 fn plain_code_tab_line(app: &Path) -> (bool, String) {
     let cedar = ruui::cedar_available(app, true).is_ok();
-    let (menu, plugins) = sets_1p(app);
+    let (menu, flags) = sets_1p(app);
     let line = if cedar {
         tr!(
             "Вкладка Code: «Инструкции» и «Память»",
@@ -1041,7 +1041,7 @@ fn plain_code_tab_line(app: &Path) -> (bool, String) {
             "Code tab: no Instructions and Memory"
         )
     };
-    (cedar && menu && plugins, with_1p(line, menu, plugins))
+    (cedar && menu && flags, with_1p(line, menu, flags))
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -1332,8 +1332,13 @@ mod tests {
             with_1p(line(), false, true),
             "Вкладка Code; без «Закрепить» и «Переместить в раздел» в заголовке"
         );
-        assert_eq!(with_1p(line(), true, false), "Вкладка Code; без «Плагинов»");
-        assert!(with_1p(line(), false, false).ends_with("в заголовке; без «Плагинов»"));
+        assert_eq!(
+            with_1p(line(), true, false),
+            "Вкладка Code; без «Плагинов» и «Экспорта»"
+        );
+        assert!(
+            with_1p(line(), false, false).ends_with("в заголовке; без «Плагинов» и «Экспорта»")
+        );
     }
 
     #[test]
