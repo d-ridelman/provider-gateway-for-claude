@@ -7,7 +7,9 @@
 //! - в список языков бандлов добавлен `"ru"`: без этого русская Windows получает `en-US`;
 //! - хеш заголовка asar в `claude.exe` обновлён, иначе Electron не откроет архив;
 //! - в выборе папки Code включён пункт «Без папки» (см. `enable_folderless`);
-//! - в панели сессии Code — «Инструкции» и «Память», как в 1p (ADR-026, `CEDAR_PATCHES`).
+//! - в панели сессии Code — «Инструкции» и «Память», как в 1p (ADR-026, `CEDAR_PATCHES`);
+//! - локальные пункты 1p: «Закрепить» и «Переместить в раздел» в меню заголовка сессии,
+//!   «Плагины» в левом меню (ADR-027).
 //!
 //! Подпись копии `claude.exe` после этого недействительна. Оригинал не меняется:
 //! копия лежит отдельно, файлы читаются, но не пишутся.
@@ -24,7 +26,7 @@ use std::path::{Path, PathBuf};
 /// Файл перевода в папке настроек приложения.
 pub const TRANSLATION_FILE: &str = "claude-ru.json";
 /// Меняется, когда меняется сам патч: старые копии пересобираются.
-const PATCH_REV: u32 = 20;
+const PATCH_REV: u32 = 21;
 const BLOCK: usize = 4 * 1024 * 1024;
 const MARKER: &str = ".ctp-ru.json";
 
@@ -112,6 +114,36 @@ const CEDAR_PATCHES: [(&str, &str, &str); 5] = [
         "${1}&&!1?!1:",
     ),
 ];
+
+/// Пункты 1p в меню заголовка сессии Code (ADR-027): таблица действий над сессией запрещает
+/// «Закрепить» и «Переместить в раздел» только в заголовке, запрет снимается. Правки — в
+/// интерфейсе (`ion-dist.asar`) по всем его файлам: имена файлов меняются от версии к версии.
+const MENU_SET: &str = "1p session menu";
+const MENU_PATCHES: [(&str, &str, &str); 2] = [
+    (
+        "pin in header",
+        r#"(pin:\{when:[\w$]+=>[\w$]+\([\w$]+\)&&![\w$]+\.scheduledTaskId&&![\w$]+\.isTriggerSpawned),notIn:\["header"\]\}"#,
+        "${1}}",
+    ),
+    (
+        "move to group in header",
+        r#"(moveToGroup:\{when:[\w$]+=>[\w$]+\([\w$]+\)&&![\w$]+\.sessionGroupingId),notIn:\["header"\]\}"#,
+        "${1}}",
+    ),
+];
+
+/// Флаг интерфейса 1p (ADR-027), которого нет во вшитой карте флагов 3P: единый интерфейс
+/// плагинов — «Плагины» в левом меню вместо «Персонализации» (та же страница, плюс вкладка
+/// плагинов) и его же вид страниц коннекторов. Вставка рядом с флагом, который в карте 3P
+/// включён.
+// shortcut: если Anthropic сама добавит флаг в карту 3P, ключ повторится и выиграет тот, что
+// дальше в карте; ловит `cedar_on_real_install` — тогда вставку убрать.
+const FLAGS_SET: &str = "1p flags";
+const FLAGS_PATCHES: [(&str, &str, &str); 1] = [(
+    "plugins",
+    r#"574905726:\{rule:"always",value:!0\}"#,
+    r#"574905726:{rule:"always",value:!0},2406162393:{rule:"always",value:!0}"#,
+)];
 
 /// Английские тексты интерфейса — вшитые `defaultMessage` (ключи `dynamic:<id>`):
 /// каталог для en-US не читается. Сюда добавляются закрытые тексты (`secret:<id>`).
@@ -256,11 +288,14 @@ fn host_cowork_patches() -> Vec<Patch> {
     ]
 }
 
-fn cedar_patches() -> Vec<Patch> {
-    CEDAR_PATCHES
-        .iter()
+fn patch_list(list: &[(&'static str, &'static str, &str)]) -> Vec<Patch> {
+    list.iter()
         .map(|(name, pattern, with)| (*name, *pattern, with.to_string()))
         .collect()
+}
+
+fn cedar_patches() -> Vec<Patch> {
+    patch_list(&CEDAR_PATCHES)
 }
 
 /// `.vite/build/*.js` главного процесса: путь и содержимое.
@@ -297,8 +332,8 @@ fn apply_set(files: &mut [(String, Vec<u8>)], set: &str, patches: &[Patch]) -> R
             count == 1,
             "{}",
             tr!(
-                "{set}: патч «{what}» в app.asar должен найтись ровно один раз, а нашёлся {count}",
-                "{set}: patch \"{what}\" must match app.asar exactly once, found {count}"
+                "{set}: патч «{what}» должен найтись ровно один раз, а нашёлся {count}",
+                "{set}: patch \"{what}\" must match exactly once, found {count}"
             )
         );
         let data = &mut work[found[0].0].1;
@@ -351,14 +386,26 @@ pub fn cedar_available(app_dir: &Path, english: bool) -> Result<()> {
 
 const CEDAR_SET: &str = "Instructions and Memory";
 
-/// Все правки `.vite/build` копии: host Cowork и «Инструкции»/«Память». Наборы независимы:
-/// не лёг один — копия собирается с остальными.
+/// Ложатся ли пункты 1p в меню заголовка сессии (ADR-027) на интерфейс этой версии (без записи).
+pub fn menu_available(app_dir: &Path) -> Result<()> {
+    menu_changes(&app_dir.join("resources").join("ion-dist.asar"), &[]).map(|_| ())
+}
+
+/// Ложится ли флаг «Плагинов» (ADR-027) на `app.asar` этой версии (без записи).
+pub fn plugins_available(app_dir: &Path) -> Result<()> {
+    let app_asar = app_dir.join("resources").join("app.asar");
+    set_changes(&app_asar, FLAGS_SET, &patch_list(&FLAGS_PATCHES)).map(|_| ())
+}
+
+/// Все правки `.vite/build` копии: host Cowork, «Инструкции»/«Память» и флаги 1p. Наборы
+/// независимы: не лёг один — копия собирается с остальными.
 fn main_changes(app_asar: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     let original = main_files(app_asar)?;
     let mut files = original.clone();
     for (set, patches) in [
         ("host Cowork", host_cowork_patches()),
         (CEDAR_SET, cedar_patches()),
+        (FLAGS_SET, patch_list(&FLAGS_PATCHES)),
     ] {
         if let Err(exc) = apply_set(&mut files, set, &patches) {
             tracing::warn!(set, error = %format!("{exc:#}"), "app.asar patch set not applied");
@@ -463,7 +510,8 @@ fn replace_all(data: &[u8], old: &[u8], new: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `ion-dist.asar` с русским: `i18n/ru.json`, `i18n/dynamic/ru.json` (см. `catalog_ru`) и
-/// `"ru"` в списке языков бандлов; плюс закрытые тексты «Инструкций» и «Памяти» (`ion_changes`).
+/// `"ru"` в списке языков бандлов; плюс закрытые тексты «Инструкций» и «Памяти» и пункты 1p в
+/// меню заголовка (`ion_changes`).
 /// `catalog` — скачанный с claude.ai `dynamic/ru.json`, пусто — его нет.
 pub fn patch_ion_dist(
     src: &Path,
@@ -475,8 +523,8 @@ pub fn patch_ion_dist(
 }
 
 /// Изменённые файлы `ion-dist.asar`. Перевод есть — русский язык (см. `patch_ion_dist`) с
-/// закрытыми текстами в `i18n/ru.json`; английские закрытые тексты — всегда, если их место
-/// нашлось. Пусто — архив копируется как есть.
+/// закрытыми текстами в `i18n/ru.json`; английские закрытые тексты и пункты 1p в меню
+/// заголовка (ADR-027) — всегда, если их места нашлись. Пусто — архив копируется как есть.
 fn ion_changes(src: &Path, ru_json: &[u8], catalog: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     let mut changes = Vec::new();
     if !ru_json.is_empty() {
@@ -507,15 +555,68 @@ fn ion_changes(src: &Path, ru_json: &[u8], catalog: &[u8]) -> Result<Vec<(String
         changes.push(("i18n/dynamic/ru.json".to_string(), menu.json));
     }
     match english_texts(src, &changes) {
-        Ok((path, data)) => match changes.iter_mut().find(|(existing, _)| *existing == path) {
-            Some(slot) => slot.1 = data,
-            None => changes.push((path, data)),
-        },
+        Ok(file) => put(&mut changes, file),
         Err(exc) => {
             tracing::warn!(error = %format!("{exc:#}"), "English Instructions and Memory texts not added");
         }
     }
+    match menu_changes(src, &changes) {
+        Ok(files) => files.into_iter().for_each(|file| put(&mut changes, file)),
+        Err(exc) => {
+            tracing::warn!(error = %format!("{exc:#}"), "1p session menu items not added");
+        }
+    }
     Ok(changes)
+}
+
+/// Новая версия файла: заменяет прежнюю правку того же файла или добавляется к ним.
+fn put(changes: &mut Vec<(String, Vec<u8>)>, (path, data): (String, Vec<u8>)) {
+    match changes.iter_mut().find(|(existing, _)| *existing == path) {
+        Some(slot) => slot.1 = data,
+        None => changes.push((path, data)),
+    }
+}
+
+/// JS-файлы `assets/` интерфейса, где находится хоть один из `patterns`: уже изменённые — из
+/// `changes`, остальные — из архива.
+fn ion_files(
+    src: &Path,
+    changes: &[(String, Vec<u8>)],
+    patterns: &[Regex],
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut file = File::open(src).with_context(|| src.display().to_string())?;
+    let header = read_header(&mut file)?;
+    let mut js = Vec::new();
+    js_files(&header.json, "", &mut js);
+    let mut found = Vec::new();
+    for (path, offset, size) in js.into_iter().filter(|(p, ..)| p.starts_with("assets/")) {
+        let data = match changes.iter().find(|(existing, _)| *existing == path) {
+            Some((_, data)) => data.clone(),
+            None => {
+                let mut data = vec![0u8; size as usize];
+                file.seek(SeekFrom::Start(header.base + offset))?;
+                file.read_exact(&mut data)?;
+                data
+            }
+        };
+        if patterns.iter().any(|regex| regex.is_match(&data)) {
+            found.push((path, data));
+        }
+    }
+    Ok(found)
+}
+
+/// Пункты 1p в меню заголовка (ADR-027): изменённые файлы интерфейса поверх `changes`. Набор
+/// ставится целиком или не ставится.
+fn menu_changes(src: &Path, changes: &[(String, Vec<u8>)]) -> Result<Vec<(String, Vec<u8>)>> {
+    let patches = patch_list(&MENU_PATCHES);
+    let patterns = patches
+        .iter()
+        .map(|(_, pattern, _)| Regex::new(pattern))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut files = ion_files(src, changes, &patterns)?;
+    apply_set(&mut files, MENU_SET, &patches)?;
+    Ok(files)
 }
 
 /// Перевод с русскими закрытыми текстами. Ключ, который уже есть в переводе claude.ai, не
@@ -540,27 +641,11 @@ fn with_secret_texts(mut map: serde_json::Map<String, Value>, ru_json: &[u8]) ->
 /// место во всех бандлах, иначе отказ. `changes` — уже изменённые файлы: правка ложится поверх.
 fn english_texts(src: &Path, changes: &[(String, Vec<u8>)]) -> Result<(String, Vec<u8>)> {
     let regex = Regex::new(EN_DEFAULTS)?;
-    let mut file = File::open(src).with_context(|| src.display().to_string())?;
-    let header = read_header(&mut file)?;
-    let mut js = Vec::new();
-    js_files(&header.json, "", &mut js);
-    let mut found = Vec::new();
-    for (path, offset, size) in js.into_iter().filter(|(p, ..)| p.starts_with("assets/")) {
-        let data = match changes.iter().find(|(existing, _)| *existing == path) {
-            Some((_, data)) => data.clone(),
-            None => {
-                let mut data = vec![0u8; size as usize];
-                file.seek(SeekFrom::Start(header.base + offset))?;
-                file.read_exact(&mut data)?;
-                data
-            }
-        };
-        let count = regex.find_iter(&data).count();
-        if count > 0 {
-            found.push((path, data, count));
-        }
-    }
-    let count: usize = found.iter().map(|(.., count)| count).sum();
+    let mut found = ion_files(src, changes, std::slice::from_ref(&regex))?;
+    let count: usize = found
+        .iter()
+        .map(|(_, data)| regex.find_iter(data).count())
+        .sum();
     ensure!(
         count == 1,
         "{}",
@@ -569,7 +654,7 @@ fn english_texts(src: &Path, changes: &[(String, Vec<u8>)]) -> Result<(String, V
             "English interface texts: {count} places, expected 1"
         )
     );
-    let (path, data, _) = found.remove(0);
+    let (path, data) = found.remove(0);
     let texts: serde_json::Map<String, Value> = cedar_texts()
         .iter()
         .map(|(key, _, en)| (key.clone(), Value::String(en.clone())))
@@ -1124,7 +1209,7 @@ fn trash_name(version: &str) -> String {
 /// Сначала патч (если версия не подходит — отказ до копирования 700 МБ),
 /// потом копия остальных файлов, метка последней. Пустой `ru_json` — копия без перевода
 /// (английский интерфейс): настоящая AppData\Local для процессов Claude, host Cowork,
-/// «Инструкции» и «Память» с английскими подписями.
+/// «Инструкции» и «Память» с английскими подписями, наборы 1p (ADR-027).
 fn build(
     app_dir: &Path,
     building: &Path,
@@ -1171,10 +1256,7 @@ fn build(
         Vec::new()
     });
     match env_prelude_change(&src_app, &changes) {
-        Ok((path, data)) => match changes.iter_mut().find(|(existing, _)| *existing == path) {
-            Some(slot) => slot.1 = data,
-            None => changes.push((path, data)),
-        },
+        Ok(change) => put(&mut changes, change),
         Err(exc) if ru_json.is_empty() => return Err(exc),
         Err(exc) => {
             tracing::warn!(error = %format!("{exc:#}"), "child environment fix not applied");
@@ -1724,6 +1806,123 @@ pub(crate) mod tests {
     const CEDAR_CODE: &str = r#"cedarLedger:gz("cedarLedger",(()=>lVi()&&AR())),distantLedger:gz("distantLedger",lVi);function W(e){return"autoMemoryEnabled"in e&&!dVi()?!1:DKc(e)}"#;
     const CEDAR_CODE_2: &str = r#"async function an(e){if(!t.jet())return{status:"unavailable"};if(!e)return{status:"not_running"};let n=1}async function Nn(e,r,n){if(!e||r?.name!==n||!t.jet()||e instanceof Se.t&&!await e.isTrusted())return{status:"failed"};try{}catch{}}async function X(e){if(!t.jet()||!(t.Y8()||await t.X8()))return a(Y(t.r1t.Unavailable));let s=await t.r5(t.gDt(e),"CedarLedger")}"#;
 
+    /// Таблица действий над сессией в интерфейсе и карта флагов 3P — как в Claude 18.19841.1.
+    const MENU_CODE: &str = r#"var tk={dismiss:{when:QO},pin:{when:e=>ek(e)&&!e.scheduledTaskId&&!e.isTriggerSpawned,notIn:["header"]},markRead:{when:e=>$O(e)&&!e.isAgentOwned,notIn:["header"]},moveToGroup:{when:e=>ek(e)&&!e.sessionGroupingId,notIn:["header"]},fork:{when:(e,t)=>!e.readOnly&&!!t.canFork}};"#;
+    const FLAGS_CODE: &str = r#"var mYn={545016335:{rule:"always",value:!0},574905726:{rule:"always",value:!0},582263823:{rule:"when",condition:"selfHostedSessions",value:!0}};"#;
+
+    #[test]
+    fn pin_and_move_to_group_open_in_the_header_menu_on_top_of_english_texts() {
+        let dir = temp_dir("menu");
+        let src = dir.join("src.asar");
+        sample_asar_full(&src, LOCALES, format!("{EN_YO}{MENU_CODE}").as_bytes());
+        let changes = ion_changes(&src, &[], &[]).unwrap();
+        assert_eq!(changes.len(), 1, "one file, both sets");
+        let js = String::from_utf8_lossy(&changes[0].1);
+        assert!(js.contains("Object.assign(e,{"), "{js}");
+        assert!(
+            js.contains(r#"pin:{when:e=>ek(e)&&!e.scheduledTaskId&&!e.isTriggerSpawned},"#),
+            "{js}"
+        );
+        assert!(
+            js.contains(r#"moveToGroup:{when:e=>ek(e)&&!e.sessionGroupingId},"#),
+            "{js}"
+        );
+        // «Отметить как непрочитанное» заголовок не получает: правило остаётся.
+        assert!(
+            js.contains(r#"markRead:{when:e=>$O(e)&&!e.isAgentOwned,notIn:["header"]}"#),
+            "{js}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn header_menu_items_apply_whole_or_not_at_all() {
+        let dir = temp_dir("menu-partial");
+        let src = dir.join("src.asar");
+        let no_move = MENU_CODE.replace("moveToGroup", "moveElsewhere");
+        for code in [no_move, format!("{MENU_CODE}{MENU_CODE}")] {
+            sample_asar_full(&src, LOCALES, code.as_bytes());
+            assert!(ion_changes(&src, &[], &[]).unwrap().is_empty(), "{code}");
+            assert!(menu_changes(&src, &[]).is_err());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flags_of_1p_join_the_3p_flag_map_as_their_own_set() {
+        let dir = temp_dir("flags");
+        let src = dir.join("app.asar");
+        write_asar(
+            &src,
+            &[(".vite/build/index.chunk-main.js".into(), FLAGS_CODE.into())],
+        );
+        // Ни host Cowork, ни «Инструкций» в файле нет — флаги ставятся сами по себе.
+        let changes = main_changes(&src).unwrap();
+        assert_eq!(changes.len(), 1);
+        let main = String::from_utf8_lossy(&changes[0].1);
+        assert!(
+            main.contains(r#"574905726:{rule:"always",value:!0},2406162393:{rule:"always",value:!0},582263823:"#),
+            "{main}"
+        );
+        // Другая карта (флага-якоря нет) — без правки, а не наугад.
+        write_asar(
+            &src,
+            &[(
+                ".vite/build/index.chunk-main.js".into(),
+                FLAGS_CODE.replace("574905726", "574905727").into(),
+            )],
+        );
+        assert!(main_changes(&src).unwrap().is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn header_menu_items_may_sit_in_different_files() {
+        let dir = temp_dir("menu-split");
+        let src = dir.join("src.asar");
+        let (pin, move_to_group) = MENU_CODE.split_at(MENU_CODE.find("markRead").unwrap());
+        write_asar(
+            &src,
+            &[
+                ("index.html".into(), b"<html></html>".to_vec()),
+                ("assets/v1/b.js".into(), pin.into()),
+                ("assets/v1/c.js".into(), move_to_group.into()),
+            ],
+        );
+        let files = menu_changes(&src, &[]).unwrap();
+        let js: Vec<_> = files
+            .iter()
+            .map(|(path, data)| (path.as_str(), String::from_utf8_lossy(data)))
+            .collect();
+        assert_eq!(js[0].0, "assets/v1/b.js");
+        assert!(js[0].1.contains("isTriggerSpawned},"), "{}", js[0].1);
+        assert_eq!(js[1].0, "assets/v1/c.js");
+        assert!(js[1].1.contains("sessionGroupingId},"), "{}", js[1].1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn menu_and_plugins_are_checked_apart() {
+        let dir = temp_dir("sets-1p");
+        let app = cedar_app(&dir, true);
+        menu_available(&app).unwrap();
+        plugins_available(&app).unwrap();
+        // Таблицы меню нет — «Плагины» от этого не пропадают.
+        let ion = app.join("resources").join("ion-dist.asar");
+        sample_asar_full(&ion, LOCALES, EN_YO.as_bytes());
+        assert!(menu_available(&app).is_err());
+        plugins_available(&app).unwrap();
+        // Карты флагов нет — меню на месте.
+        let app = cedar_app(&dir.join("no-flags"), true);
+        write_asar(
+            &app.join("resources").join("app.asar"),
+            &[(".vite/build/index.pre.js".into(), CEDAR_CODE.into())],
+        );
+        menu_available(&app).unwrap();
+        assert!(plugins_available(&app).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn host_code() -> String {
         r#"if(e==="win32"&&!oa())return{status:"unsupported",reason:H().formatMessage({defaultMessage:"Cowork requires Claude Desktop be installed with our modern installer",id:"EmeqFY8DA1"}),unsupportedCode:"msix_required"};let x=Bo("CLAUDE_E2E_ASSUME_VM_SUPPORTED")?nV:Xbi();async function Txi(){await U().overlayApplied();let e=hxi();return(e?.status==="unsupported"&&e.unsupportedCode.startsWith("disabled_by_")?e:Oxi(bxi)).status!=="supported"||await i5r()}async function YBa(e,t){return await rV(),iV().status==="supported"&&(pa((0,n.join)(UQ(),G_a),SI.sha).catch((()=>void 0)),EQ?1:2)}class K{async prepareForVM(e,t={}){if(this.noSessionRunsOnThisComputer())return 1}}e.disallowedTools=[...e.disallowedTools??[],...t.JCt,...Ve.map($f)],N.m(e,"deny",Ve),e.toolAliases={Bash:t.eTt,WebFetch:t.tTt};function pf(e){return e.filter((e=>e.startsWith("mcp__")||t.KCt.includes(e)))}let i6={async startVM(){try{return await BZ(void 0,void 0,{caller:"page",autoReinstall:!1}),{success:!0}}catch(e){return{success:!1}}}};async function BZ(e,t,n){let r=Date.now();if(await Jz(),bZ)return X.info("[startVM] VM startup already in progress, waiting..."),bZ.promise;let o=Yz();if(o.status!=="supported"){let e=o.status==="unsupported"?o.unsupportedCode:o.status;X.warn(`[startVM] VM not supported (${process.platform}/${process.arch}, ${e}), skipping`);return}if(Qy())return}"#.to_string()
     }
@@ -1914,18 +2113,18 @@ pub(crate) mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Папка версии Claude с местами «Инструкций» в `app.asar`; `english` — и с местом
-    /// английских подписей в `ion-dist.asar`.
+    /// Папка версии Claude с местами «Инструкций» и флагов 1p в `app.asar` и таблицей меню в
+    /// `ion-dist.asar`; `english` — и с местом английских подписей.
     pub(crate) fn cedar_app(dir: &Path, english: bool) -> PathBuf {
         let app = dir.join("install").join("app-9.9.9");
         let resources = app.join("resources");
         fs::create_dir_all(&resources).unwrap();
-        let b_js = if english {
-            EN_YO.as_bytes()
-        } else {
-            b"console.log(1)".as_slice()
-        };
-        sample_asar_full(&resources.join("ion-dist.asar"), LOCALES, b_js);
+        let b_js = if english { EN_YO } else { "console.log(1)" };
+        sample_asar_full(
+            &resources.join("ion-dist.asar"),
+            LOCALES,
+            format!("{b_js}{MENU_CODE}").as_bytes(),
+        );
         write_asar(
             &resources.join("app.asar"),
             &[
@@ -1933,7 +2132,10 @@ pub(crate) mod tests {
                     "package.json".into(),
                     br#"{"main":".vite/build/index.pre.js"}"#.to_vec(),
                 ),
-                (".vite/build/index.pre.js".into(), CEDAR_CODE.into()),
+                (
+                    ".vite/build/index.pre.js".into(),
+                    format!("{CEDAR_CODE}{FLAGS_CODE}").into(),
+                ),
                 (".vite/build/index.chunk-mem.js".into(), CEDAR_CODE_2.into()),
             ],
         );
@@ -1944,7 +2146,14 @@ pub(crate) mod tests {
     fn english_texts_land_on_top_of_the_russian_change_to_the_same_bundle() {
         let dir = temp_dir("cedar-same");
         let src = dir.join("src.asar");
-        let bundle = [b"var zm=".as_slice(), LOCALES, b";", EN_YO.as_bytes()].concat();
+        let bundle = [
+            b"var zm=".as_slice(),
+            LOCALES,
+            b";",
+            EN_YO.as_bytes(),
+            MENU_CODE.as_bytes(),
+        ]
+        .concat();
         let locales: Vec<String> = serde_json::from_slice(LOCALES).unwrap();
         let mut files = vec![
             ("index.html".to_string(), b"<html></html>".to_vec()),
@@ -1967,6 +2176,7 @@ pub(crate) mod tests {
         let js = String::from_utf8_lossy(js);
         assert!(js.contains(r#""id-ID","ru"]"#), "{js}");
         assert!(js.contains("Object.assign(e,{"), "{js}");
+        assert!(js.contains("isTriggerSpawned},markRead"), "{js}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2340,7 +2550,7 @@ pub(crate) mod tests {
         println!("{} бандлов совпали", changes.len());
     }
 
-    /// Правки «Инструкций» и «Памяти» ложатся на настоящий Claude (только чтение):
+    /// Правки «Инструкций», «Памяти» и наборы 1p ложатся на настоящий Claude (только чтение):
     /// `CTP_RU_APP=<…\app-x> cargo test -p ctp-app cedar_on_real_install -- --ignored`
     #[test]
     #[ignore]
@@ -2348,6 +2558,15 @@ pub(crate) mod tests {
         let app = PathBuf::from(std::env::var_os("CTP_RU_APP").expect("CTP_RU_APP"));
         cedar_available(&app, true).unwrap();
         host_cowork_available(&app).unwrap();
+        menu_available(&app).unwrap();
+        plugins_available(&app).unwrap();
+        // Флаг уже в карте 3P — вставка дала бы второй такой же ключ (см. FLAGS_PATCHES).
+        let main = main_files(&app.join("resources").join("app.asar")).unwrap();
+        assert!(
+            !main
+                .iter()
+                .any(|(_, data)| data.windows(11).any(|w| w == b"2406162393:"))
+        );
         let ion = app.join("resources").join("ion-dist.asar");
         let (path, data) = english_texts(&ion, &[]).unwrap();
         assert!(data.windows(14).any(|w| w == b"Object.assign("));
