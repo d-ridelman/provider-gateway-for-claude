@@ -3182,8 +3182,11 @@ async fn a_request_longer_than_the_ollama_window_is_not_sent() {
     let body = json_body(response).await;
     assert_eq!(body["error"]["type"], "invalid_request_error");
     let message = body["error"]["message"].as_str().unwrap();
+    let tokens = message
+        .strip_prefix("prompt is too long: ")
+        .and_then(|rest| rest.strip_suffix(" tokens > 4096 maximum"));
     assert!(
-        message.starts_with("prompt is too long: ") && message.ends_with(" tokens > 4096 maximum"),
+        tokens.is_some_and(|n| n.parse::<u64>().is_ok()),
         "{message}"
     );
     assert!(posts(&ollama).await.is_empty());
@@ -3245,6 +3248,24 @@ async fn the_ollama_window_outlives_an_unload_and_is_rechecked_before_a_refusal(
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(posts(&ollama).await.is_empty());
+
+    // Ollama is busy and answers `/api/ps` with an error: the remembered window still holds,
+    // on this request and on the next one.
+    ollama.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/api/ps"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&ollama)
+        .await;
+    answer_ok().mount(&ollama).await;
+    for _ in 0..2 {
+        let response = app(state.clone())
+            .oneshot(ask("word ".repeat(20_000)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
     assert!(posts(&ollama).await.is_empty());
 
     // The person raised the window and restarted Ollama: the refusal looks again and lets it go.

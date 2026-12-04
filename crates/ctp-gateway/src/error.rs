@@ -234,6 +234,9 @@ mod tests {
         let (status, kind, message) = classify(400, overflow, "");
         assert_eq!((status, kind), (400, "invalid_request_error"));
         assert_eq!(message, "prompt is too long: 9000 tokens > 8192 maximum");
+        // Уже слова Anthropic (отказ шлюза по окну Ollama) — как есть, без второго начала.
+        let anthropic = "prompt is too long: 20001 tokens > 4096 maximum";
+        assert_eq!(classify(400, anthropic, "").2, anthropic);
         // Без чисел в тексте провайдера — его слова после стандартного начала.
         let (_, _, message) = classify(413, "context window exceeded", "");
         assert_eq!(message, "prompt is too long: context window exceeded");

@@ -1244,7 +1244,16 @@ function renderKeyHint(provider = currentProvider()) {
 }
 
 function snapshot() {
-  return JSON.stringify([formProvider(), el.keyInput.value.trim(), state.clearKey]);
+  // Typed text that does not parse is an edit too: "unsaved", and leaving the form asks.
+  const ids = new Set(formModels().map(bareId));
+  const typed = (list) => Object.entries(list).filter(([id]) => ids.has(id));
+  return JSON.stringify([
+    formProvider(),
+    el.keyInput.value.trim(),
+    state.clearKey,
+    typed(drafts.windows),
+    typed(drafts.bodies),
+  ]);
 }
 
 function isDirty() {

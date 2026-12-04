@@ -603,12 +603,18 @@ pub fn overflow_message(text: &str) -> Option<String> {
         )
         .expect("ollama regex")
     });
+    // Уже слова Anthropic: отказ шлюза по окну Ollama, Anthropic-совместимый провайдер.
+    static ANTHROPIC: OnceLock<Regex> = OnceLock::new();
+    let anthropic = ANTHROPIC
+        .get_or_init(|| Regex::new(r"(?i)(\d+) tokens > (\d+) maximum").expect("anthropic regex"));
     // (окно, запрос) из пары групп «запрос, окно».
     let pair = |caps: &regex::Captures, actual: usize, limit: usize| -> Option<(u64, u64)> {
         let group = |i: usize| caps.get(i)?.as_str().parse::<u64>().ok();
         Some((group(limit)?, group(actual)?))
     };
-    let (limit, actual) = if let Some(caps) = gemini.captures(text) {
+    let (limit, actual) = if let Some(caps) = anthropic.captures(text) {
+        pair(&caps, 1, 2)?
+    } else if let Some(caps) = gemini.captures(text) {
         pair(&caps, 1, 2)?
     } else if let Some(caps) = ollama.captures(text) {
         if caps.get(1).is_some() {

@@ -94,9 +94,9 @@ async fn fetch(client: &reqwest::Client, root: &str) -> Result<Option<HashMap<St
     Ok(parse_ps(&text))
 }
 
-/// Окно модели, если провайдер — локальная Ollama и модель была загружена. Ошибки опроса не
-/// мешают запросу: без окна он уходит как раньше. `recheck` — спросить `/api/ps`, даже если
-/// ответ свежий: перед отказом окно могло вырасти (подняли и перезапустили Ollama).
+/// Окно модели, если провайдер — локальная Ollama и модель была загружена. Не ответила за 2 с —
+/// окно из памяти; памяти нет — запрос уходит без проверки, как раньше. `recheck` — спросить
+/// `/api/ps`, даже если ответ свежий: перед отказом окно могло вырасти (подняли и перезапустили).
 pub async fn window(
     state: &AppState,
     provider: &Provider,
@@ -118,25 +118,43 @@ pub async fn window(
             }
         }
     }
-    // Не ответил вовсе (выключен, занят) — не запоминаем: проверка заработает со следующим.
-    let fetched = fetch(&state.clients.json, &root).await.ok()?;
+    let fetched = fetch(&state.clients.json, &root).await;
     let mut seen = state.ollama.0.lock().unwrap();
+    let remembered = seen
+        .get(&root)
+        .and_then(|old| old.windows.as_ref())
+        .map(|windows| lookup(windows, model));
+    let fresh = match (fetched, remembered) {
+        (Ok(Some(fresh)), _) => fresh,
+        // Ollama здесь уже отвечала, а сейчас не ответила за 2 с или ответила не списком (занята
+        // субагентами, грузит модель): окна моделей прежние, проверка идёт по ним.
+        (_, Some(window)) => return window,
+        // Не ответил вовсе (выключен) — не запоминаем: проверка заработает со следующим.
+        (Err(()), None) => return None,
+        (Ok(None), None) => {
+            seen.insert(
+                root,
+                Seen {
+                    at: Instant::now(),
+                    windows: None,
+                },
+            );
+            return None;
+        }
+    };
     // Модель после 5 минут простоя выгружается и пропадает из `/api/ps`, а загрузится снова с
     // тем же окном: прежние окна остаются, новые их заменяют.
-    let windows = fetched.map(|fresh| {
-        let mut windows = seen
-            .remove(&root)
-            .and_then(|old| old.windows)
-            .unwrap_or_default();
-        windows.extend(fresh);
-        windows
-    });
-    let window = windows.as_ref().and_then(|windows| lookup(windows, model));
+    let mut windows = seen
+        .remove(&root)
+        .and_then(|old| old.windows)
+        .unwrap_or_default();
+    windows.extend(fresh);
+    let window = lookup(&windows, model);
     seen.insert(
         root,
         Seen {
             at: Instant::now(),
-            windows,
+            windows: Some(windows),
         },
     );
     window

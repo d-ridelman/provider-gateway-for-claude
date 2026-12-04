@@ -281,10 +281,15 @@ async fn attempt(
             tokio::task::spawn_blocking(move || ctp_core::tokens::count_json_tokens(&counted))
                 .await
                 .unwrap_or(0);
-        if tokens > window
-            && let Some(window) = crate::ollama::window(state, provider, &route.model, true).await
-            && tokens > window
-        {
+        // Перед отказом — свежее окно (могли поднять); не ответила — прежнее.
+        let window = if tokens > window {
+            crate::ollama::window(state, provider, &route.model, true)
+                .await
+                .unwrap_or(window)
+        } else {
+            window
+        };
+        if tokens > window {
             warn!(
                 provider = %provider.id,
                 model = %route.model,
