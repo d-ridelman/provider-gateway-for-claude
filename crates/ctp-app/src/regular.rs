@@ -311,8 +311,8 @@ pub fn launch(config: &Config) -> Result<LaunchResult, String> {
 
     let who = match &target {
         Target::Exe { portable: true, .. } => tr!(
-            " Установленного Claude нет — открыт портативный.",
-            " No installed Claude; the portable one was opened."
+            " Открыт портативный Claude.",
+            " The portable Claude was opened."
         ),
         _ => String::new(),
     };

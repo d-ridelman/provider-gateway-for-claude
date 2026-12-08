@@ -250,6 +250,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_empty_value_unsets_the_variable_and_keeps_the_chain() {
+        // `set "X="` снимает переменную и не рвёт `&&`, даже если её не было (проверено в cmd.exe).
+        let line = cmd_line(
+            r"C:\Program Files\WindowsApps\Claude_1\app\Claude.exe",
+            &["--proxy-server=http://127.0.0.1:17990".into()],
+            &[("CTP_FETCH_URL".into(), String::new())],
+        )
+        .unwrap();
+        assert_eq!(
+            line,
+            r#"/c set "CTP_FETCH_URL=" && "C:\Program Files\WindowsApps\Claude_1\app\Claude.exe" --proxy-server=http://127.0.0.1:17990"#
+        );
+    }
+
+    #[test]
     fn powershell_quotes_single_quotes() {
         assert_eq!(quote(r"C:\a'b\claude.exe"), r"'C:\a''b\claude.exe'");
     }
