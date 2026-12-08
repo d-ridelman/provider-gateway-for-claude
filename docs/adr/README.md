@@ -60,3 +60,4 @@
 | [029](029-request-fields-per-model.md) | Поля запроса по модели: закрепить эндпоинт или тариф одной модели из окна | Accepted |
 | [030](030-provider-defaults-and-ollama-window.md) | Свои настройки OpenCode, OpenRouter и Ollama по адресу; окно Ollama проверяется до отправки | Accepted |
 | [031](031-regular-claude-through-the-vpn.md) | Обычный Claude через VPN PGC; браузер через VPN на время входа | Accepted |
+| [032](032-subscription-dns-and-tun-leaks.md) | DNS из подписки в TUN; DNS и IPv6 не идут мимо TUN | Accepted |

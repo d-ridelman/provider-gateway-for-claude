@@ -8,7 +8,8 @@
 //! Конфиг строит PGC: подписки — `proxy-providers` (base64 v2ray-ссылки и YAML Clash ядро
 //! разбирает само), у каждой префикс `<id>|`, чтобы одинаковые имена узлов разных подписок
 //! не путались; группы `PGC` (выбор) и `AUTO` (самый быстрый); правила — частные сети
-//! напрямую, остальное в `PGC`. Geo-базы не нужны и не качаются (проверено на 1.19.34).
+//! напрямую, остальное в `PGC`. Geo-базы не нужны и не качаются (проверено на 1.19.34). В TUN
+//! DNS — из подписки, если она его прислала (ADR-032), иначе своё.
 //!
 //! Режимы: `app` и `system` — ядро обычным процессом в Job Object (умирает вместе с PGC);
 //! `tun` — ядро с правами администратора через UAC под присмотром повышенного экземпляра
@@ -163,13 +164,187 @@ pub fn redact(text: &str, urls: &[String]) -> String {
     out
 }
 
-/// Конфиг ядра. JSON — подмножество YAML, ядро читает его как `config.yaml`.
+/// Имена без подмены адреса: локальная сеть и проверки сети Windows.
+const FAKE_IP_FILTER: [&str; 6] = [
+    "+.lan",
+    "+.local",
+    "+.localdomain",
+    "+.home.arpa",
+    "+.msftconnecttest.com",
+    "+.msftncsi.com",
+];
+/// DoH для имён узлов, если подписка просит `respect-rules`, а своего такого DNS не дала.
+const NODE_NAMESERVERS: [&str; 2] = ["https://1.1.1.1/dns-query", "https://dns.google/dns-query"];
+
+/// Своё DNS ядра в TUN, когда подписка своего не дала. Подменные адреса (fake-ip): программы
+/// получают адрес из 198.18/16, ядро знает по нему имя и ведёт соединение по имени. Без
+/// `respect-rules`: с ним прямой выход разрешал имя тем же подменным DNS и стучался в 198.18.x
+/// (проверено в Windows Sandbox).
+fn own_dns() -> Value {
+    json!({
+        "enable": true,
+        "ipv6": false,
+        "enhanced-mode": "fake-ip",
+        "fake-ip-range": FAKE_IP_RANGE,
+        "fake-ip-filter": FAKE_IP_FILTER,
+        "default-nameserver": ["1.1.1.1", "8.8.8.8"],
+        "nameserver": NODE_NAMESERVERS,
+    })
+}
+
+/// Диапазон подменных адресов: вне исключённых из TUN сетей (`DIRECT_NETS`).
+const FAKE_IP_RANGE: &str = "198.18.0.1/16";
+
+/// DNS из подписки для TUN (ADR-032): секция `dns` полного конфига, который ядро сохранило в
+/// файле провайдера; берётся у первой из загруженных ядром подписок, где она есть и PGC её
+/// принимает.
+pub fn subscription_dns(subs: &[(Subscription, String)]) -> Option<Value> {
+    let dir = dir()?.join("home").join("providers");
+    subs.iter()
+        .filter(|(sub, _)| valid_id(&sub.id))
+        .find_map(|(sub, _)| {
+            let text = std::fs::read_to_string(dir.join(format!("{}.yaml", sub.id))).ok()?;
+            dns_of(&text)
+        })
+}
+
+fn dns_of(text: &str) -> Option<Value> {
+    let mut doc: yaml_serde::Value = yaml_serde::from_str(text).ok()?;
+    // Ключи `<<: *якорь` ядро раскрывает само; без этого секция пришла бы урезанной.
+    doc.apply_merge().ok()?;
+    let dns = serde_json::to_value(doc.get("dns")?).ok()?;
+    sanitize_dns(dns)
+}
+
+/// «Да» и «нет» так, как их читает ядро (YAML 1.1: `yes`, `on`, `true`).
+fn truthy(value: Option<&Value>) -> Option<bool> {
+    match value? {
+        Value::Bool(flag) => Some(*flag),
+        Value::String(text) => match text.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" | "y" => Some(true),
+            "false" | "no" | "off" | "n" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn servers<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Vec<&'a str> {
+    map.get(key)
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// Запросы к такому серверу зашифрованы: провайдер сети их не прочтёт.
+fn encrypted(server: &str) -> bool {
+    ["https://", "tls://", "quic://", "h3://"]
+        .iter()
+        .any(|scheme| server.starts_with(scheme))
+}
+
+/// Секция подписки, которую PGC принимает; иначе `None`, и в TUN остаётся своё DNS. Не
+/// принимается:
+/// - выключенный DNS или DNS без серверов (ядро подставило бы свои встроенные);
+/// - DNS роутера и провайдера (`system`, `dhcp://`) и открытые запросы мимо VPN (без
+///   шифрования и без `respect-rules`);
+/// - привязка сервера к группе или адаптеру (`#…`): групп подписки в PGC нет;
+/// - geo-базы и наборы правил вне того, что PGC убирает сам (их PGC не качает, ADR-006).
+///
+/// Своё поверх: нет порта на компьютере, свой диапазон fake-ip, свои локальные имена без
+/// подмены, DoH для имён узлов при `respect-rules`.
+fn sanitize_dns(mut dns: Value) -> Option<Value> {
+    let map = dns.as_object_mut()?;
+    if truthy(map.get("enable")) == Some(false) || servers(map, "nameserver").is_empty() {
+        return None;
+    }
+    let respect = truthy(map.get("respect-rules")) == Some(true);
+    for key in [
+        "nameserver",
+        "fallback",
+        "proxy-server-nameserver",
+        "direct-nameserver",
+        "default-nameserver",
+    ] {
+        for server in servers(map, key) {
+            let server = server.trim().to_ascii_lowercase();
+            let local = server == "system" || server.starts_with("system://");
+            if local || server.starts_with("dhcp://") || server.contains('#') {
+                return None;
+            }
+            if matches!(key, "nameserver" | "fallback") && !respect && !encrypted(&server) {
+                return None;
+            }
+        }
+    }
+    let mode = map.get("fake-ip-filter-mode").and_then(Value::as_str);
+    if mode.is_some_and(|mode| mode.eq_ignore_ascii_case("rule")) {
+        return None;
+    }
+    map.remove("listen");
+    map.insert("enable".into(), json!(true));
+    map.insert("respect-rules".into(), json!(respect));
+    map.insert("fake-ip-range".into(), json!(FAKE_IP_RANGE));
+    // Фильтр `fallback` — без geo-баз; `fallback` без фильтра: ядро само включило бы geoip.
+    if !servers(map, "fallback").is_empty() || map.contains_key("fallback-filter") {
+        let filter = map.entry("fallback-filter").or_insert_with(|| json!({}));
+        if let Some(filter) = filter.as_object_mut() {
+            filter.insert("geoip".into(), json!(false));
+            filter.remove("geosite");
+        }
+    }
+    if let Some(policy) = map
+        .get_mut("nameserver-policy")
+        .and_then(Value::as_object_mut)
+    {
+        policy.retain(|key, _| {
+            let key = key.to_ascii_lowercase();
+            !["geosite:", "geoip:", "rule-set:"]
+                .iter()
+                .any(|mark| key.contains(mark))
+        });
+    }
+    let text = serde_json::to_string(&*map).ok()?.to_ascii_lowercase();
+    if ["geosite:", "geoip:", "rule-set:"]
+        .iter()
+        .any(|mark| text.contains(mark))
+    {
+        return None;
+    }
+    // В режиме whitelist фильтр — это список того, что подменять: свои имена туда не кладём.
+    let blacklist = map
+        .get("fake-ip-filter-mode")
+        .and_then(Value::as_str)
+        .is_none_or(|mode| mode == "blacklist");
+    if blacklist {
+        let filter = map.entry("fake-ip-filter").or_insert_with(|| json!([]));
+        if let Some(list) = filter.as_array_mut() {
+            for own in FAKE_IP_FILTER {
+                if !list.iter().any(|v| v == own) {
+                    list.push(json!(own));
+                }
+            }
+        }
+    }
+    let node_dns = map
+        .get("proxy-server-nameserver")
+        .and_then(Value::as_array)
+        .is_some_and(|list| !list.is_empty());
+    if respect && !node_dns {
+        map.insert("proxy-server-nameserver".into(), json!(NODE_NAMESERVERS));
+    }
+    Some(dns)
+}
+
+/// Конфиг ядра. JSON — подмножество YAML, ядро читает его как `config.yaml`. `dns` — DNS из
+/// подписки для TUN (`subscription_dns`); `None` — своё.
 pub fn build_config(
     subs: &[(Subscription, String)],
     mixed: u16,
     controller: u16,
     secret: &str,
     tun: bool,
+    dns: Option<&Value>,
 ) -> Value {
     let mut providers = serde_json::Map::new();
     for (sub, url) in subs {
@@ -231,20 +406,15 @@ pub fn build_config(
             "auto-detect-interface": true,
             "dns-hijack": ["any:53"],
             "route-exclude-address": DIRECT_NETS,
+            // Windows спрашивает DNS всех сетевых адаптеров сразу, а DNS роутера или домена
+            // лежит в исключённой частной сети: без запрета на DNS мимо TUN имя уходит туда
+            // (ADR-032).
+            "strict-route": true,
         });
-        // Своё DNS с подменными адресами (fake-ip): программы получают адрес из 198.18/16,
-        // ядро знает по нему имя и ведёт соединение по имени. Без `respect-rules`: с ним
-        // прямой выход разрешал имя тем же подменным DNS и стучался в 198.18.x (проверено в
-        // Windows Sandbox). Домены локальной сети и проверки сети Windows — без подмены.
-        config["dns"] = json!({
-            "enable": true,
-            "ipv6": false,
-            "enhanced-mode": "fake-ip",
-            "fake-ip-range": "198.18.0.1/16",
-            "fake-ip-filter": ["+.lan", "+.local", "+.localdomain", "+.home.arpa", "+.msftconnecttest.com", "+.msftncsi.com"],
-            "default-nameserver": ["1.1.1.1", "8.8.8.8"],
-            "nameserver": ["https://1.1.1.1/dns-query", "https://dns.google/dns-query"],
-        });
+        // IPv6 тоже в TUN: иначе программа с IPv6-адресом идёт мимо VPN (ADR-032). Сам DNS
+        // ядра AAAA не отдаёт, если подписка не просит.
+        config["ipv6"] = json!(true);
+        config["dns"] = dns.cloned().unwrap_or_else(own_dns);
         // Имя по TLS SNI и HTTP Host: соединение по имени, даже если адрес пришёл не от нас.
         config["sniffer"] = json!({
             "enable": true,
@@ -624,7 +794,9 @@ pub fn start(config: &Config) -> Result<Option<u16>> {
     let secret = uuid::Uuid::new_v4().simple().to_string();
     let subs = subscriptions(config);
     let urls: Vec<String> = subs.iter().map(|(_, url)| url.clone()).collect();
-    let value = build_config(&subs, mixed, controller, &secret, tun);
+    // Стартует со своим DNS: DNS подписки, которое ядро не примет, не должно мешать TUN
+    // подняться. Его ядро получает следом, перезагрузкой (ADR-032).
+    let value = build_config(&subs, mixed, controller, &secret, tun, None);
     let path = home.join("config.yaml");
     std::fs::write(&path, serde_json::to_vec_pretty(&value)?)?;
     let log = dir().context("no AppData\\Local")?.join("mihomo.log");
@@ -666,6 +838,11 @@ pub fn start(config: &Config) -> Result<Option<u16>> {
             set_error(None);
             tracing::info!(mixed, tun, "mihomo core started");
             watch(generation);
+            // DNS подписки — перезагрузкой, без нового UAC; она ждёт, пока ядро загрузит
+            // подписки, так что и только что скачанная попадёт сразу.
+            if tun && let Err(exc) = reload_locked(config) {
+                tracing::warn!(error = %format!("{exc:#}"), "subscription DNS not applied");
+            }
             return Ok(changed);
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -728,11 +905,29 @@ pub fn reload(config: &Config) -> Result<()> {
 /// ждёт UAC), попадёт в него, а не потеряется до следующего перезапуска.
 pub fn reload_with(current: impl FnOnce() -> Config) -> Result<()> {
     let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
-    let config = &current();
+    reload_locked(&current())
+}
+
+/// Перезагрузка под уже взятой `APPLYING`. В TUN — ещё раз, если за время перезагрузки ядро
+/// скачало подписку и её DNS стал другим (новая подписка).
+fn reload_locked(config: &Config) -> Result<()> {
+    let Some(considered) = push_config(config)? else {
+        return Ok(());
+    };
+    if subscription_dns(&subscriptions(config)) != considered {
+        push_config(config)?;
+    }
+    Ok(())
+}
+
+/// Пишет конфиг и отдаёт его работающему ядру. Ответ в TUN — DNS подписки, которое PGC
+/// пробовал (принятое или отвергнутое ядром; `None` — своё); не TUN или ядра нет — `None`.
+/// DNS подписки, которое ядро не приняло, сменяется своим: ядро остаётся с прежним рабочим.
+fn push_config(config: &Config) -> Result<Option<Option<Value>>> {
     let (api, secret, tun, path) = {
         let guard = CORE.lock().unwrap_or_else(|e| e.into_inner());
         let Some(core) = guard.as_ref() else {
-            return Ok(());
+            return Ok(None);
         };
         let home = dir().context("no AppData\\Local")?.join("home");
         (
@@ -747,21 +942,33 @@ pub fn reload_with(current: impl FnOnce() -> Config) -> Result<()> {
     let mixed = old["mixed-port"].as_u64().unwrap_or(0) as u16;
     let subs = subscriptions(config);
     let urls: Vec<String> = subs.iter().map(|(_, url)| url.clone()).collect();
-    let value = build_config(&subs, mixed, controller, &secret, tun);
-    std::fs::write(&path, serde_json::to_vec_pretty(&value)?)?;
-    let response = blocking_client()
-        .put(format!("{api}/configs?force=true"))
-        .bearer_auth(&secret)
-        .json(&json!({ "path": path.display().to_string() }))
-        .timeout(Duration::from_secs(60))
-        .send()?;
-    let status = response.status();
-    let body = response.text().unwrap_or_default();
+    let dns = tun.then(|| subscription_dns(&subs)).flatten();
+    let put = |dns: Option<&Value>| -> Result<()> {
+        let value = build_config(&subs, mixed, controller, &secret, tun, dns);
+        std::fs::write(&path, serde_json::to_vec_pretty(&value)?)?;
+        let response = blocking_client()
+            .put(format!("{api}/configs?force=true"))
+            .bearer_auth(&secret)
+            .json(&json!({ "path": path.display().to_string() }))
+            .timeout(Duration::from_secs(60))
+            .send()?;
+        let status = response.status();
+        let body = response.text().unwrap_or_default();
+        ensure!(status.is_success(), "{}", redact(&body, &urls));
+        Ok(())
+    };
+    let result = match put(dns.as_ref()) {
+        Err(exc) if dns.is_some() => {
+            tracing::warn!(error = %format!("{exc:#}"), "the core refused the subscription DNS; own DNS");
+            put(None)
+        }
+        other => other,
+    };
     if let Some(core) = CORE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         core.urls = urls.clone();
     }
-    ensure!(status.is_success(), "{}", redact(&body, &urls));
-    Ok(())
+    result?;
+    Ok(tun.then_some(dns))
 }
 
 // ---------- REST для окна ----------
@@ -1339,7 +1546,7 @@ mod tests {
             ),
             (sub("s2"), "https://other.example/x".to_string()),
         ];
-        let config = build_config(&subs, 7890, 9090, "k", false);
+        let config = build_config(&subs, 7890, 9090, "k", false, None);
         assert_eq!(config["mixed-port"], 7890);
         assert_eq!(config["external-controller"], "127.0.0.1:9090");
         assert_eq!(config["bind-address"], "127.0.0.1");
@@ -1358,18 +1565,193 @@ mod tests {
                 .any(|r| r == "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")
         );
         assert!(config.get("tun").is_none() && config.get("dns").is_none());
+        // Вне TUN имена резолвит узел: своего DNS у ядра нет, IPv6 не нужен.
+        assert_eq!(config["ipv6"], false);
 
-        let tun = build_config(&subs, 7890, 9090, "k", true);
+        let tun = build_config(&subs, 7890, 9090, "k", true, None);
         assert_eq!(tun["tun"]["enable"], true);
         assert_eq!(tun["dns"]["enable"], true);
         // С respect-rules прямой выход стучался в подменные 198.18.x (проверено в песочнице).
         assert!(tun["dns"].get("respect-rules").is_none());
         assert_eq!(tun["sniffer"]["enable"], true);
+        // ADR-032: DNS мимо TUN запрещён, IPv6 идёт в TUN, а AAAA своё DNS не отдаёт.
+        assert_eq!(tun["tun"]["strict-route"], true);
+        assert_eq!(tun["ipv6"], true);
+        assert_eq!(tun["dns"]["ipv6"], false);
+
+        // DNS подписки заменяет своё целиком.
+        let own = json!({ "enable": true, "nameserver": ["https://sub.example/dns-query"] });
+        let with = build_config(&subs, 7890, 9090, "k", true, Some(&own));
+        assert_eq!(with["dns"], own);
+        // Вне TUN DNS подписки не нужен.
+        let app = build_config(&subs, 7890, 9090, "k", false, Some(&own));
+        assert!(app.get("dns").is_none());
 
         // Без подписок — одна группа напрямую: ядро не примет пустую.
-        let empty = build_config(&[], 7890, 9090, "k", false);
+        let empty = build_config(&[], 7890, 9090, "k", false, None);
         assert_eq!(empty["proxy-groups"][0]["proxies"][0], "DIRECT");
         assert_eq!(empty["proxy-groups"].as_array().unwrap().len(), 1);
+    }
+
+    /// Подписка как у Clash Verge: полный конфиг с `dns` (узлы и правила не нужны).
+    const VERGE_LIKE: &str = r#"
+mixed-port: 7890
+ipv6: true
+dns:
+  enable: true
+  listen: ":53"
+  ipv6: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  respect-rules: true
+  default-nameserver: [223.5.5.5, 1.1.1.1]
+  nameserver: ["https://cloudflare-dns.com/dns-query"]
+  proxy-server-nameserver: ["https://dns.alidns.com/dns-query"]
+  fake-ip-filter: ["*.lan", "+.local", "time.*.com"]
+  fallback-filter: { geoip: true, geoip-code: CN, geosite: [gfw], ipcidr: [240.0.0.0/4] }
+  nameserver-policy: { "geosite:cn": "223.5.5.5", "+.corp.example": "10.0.0.53" }
+proxies:
+  - { name: a, type: socks5, server: 127.0.0.1, port: 1 }
+"#;
+
+    #[test]
+    fn subscription_dns_keeps_its_servers_and_drops_what_pgc_does_not_allow() {
+        let dns = dns_of(VERGE_LIKE).expect("dns section");
+        // Своё подписки остаётся: DoH через VPN, отдельный DNS для узлов, fake-ip.
+        assert_eq!(dns["respect-rules"], true);
+        assert_eq!(dns["nameserver"][0], "https://cloudflare-dns.com/dns-query");
+        assert_eq!(
+            dns["proxy-server-nameserver"][0],
+            "https://dns.alidns.com/dns-query"
+        );
+        assert_eq!(dns["enhanced-mode"], "fake-ip");
+        assert_eq!(dns["ipv6"], true);
+        // Ни одного порта на компьютере.
+        assert!(dns.get("listen").is_none());
+        // Geo-базы PGC не качает: правила на них убраны, остальное правило политики осталось.
+        assert_eq!(dns["fallback-filter"]["geoip"], false);
+        assert!(dns["fallback-filter"].get("geosite").is_none());
+        assert!(dns["nameserver-policy"].get("geosite:cn").is_none());
+        assert_eq!(dns["nameserver-policy"]["+.corp.example"], "10.0.0.53");
+        // Свои локальные имена добавлены к фильтру подписки, без повторов.
+        let filter: Vec<&str> = dns["fake-ip-filter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(filter.starts_with(&["*.lan", "+.local", "time.*.com"]));
+        assert!(filter.contains(&"+.msftconnecttest.com") && filter.contains(&"+.home.arpa"));
+        assert_eq!(filter.iter().filter(|f| **f == "+.local").count(), 1);
+    }
+
+    #[test]
+    fn subscription_dns_edge_cases() {
+        const DOH: &str = r#"nameserver: ["https://1.1.1.1/dns-query"]"#;
+        let with = |rest: &str| dns_of(&format!("dns: {{ {DOH}, {rest} }}"));
+        // Нет секции или не конфиг Clash (base64-подписка) — своё DNS.
+        assert!(dns_of("proxies: []").is_none());
+        assert!(dns_of("dm1lc3M6Ly9leGFtcGxl").is_none());
+        assert!(dns_of("dns: [1, 2]").is_none());
+        // Выключенный DNS или без серверов: ядро подставило бы свои встроенные.
+        assert!(with("enable: false").is_none());
+        assert!(with("enable: no").is_none());
+        assert!(dns_of("dns: { enable: true, respect-rules: true }").is_none());
+        // DNS роутера и провайдера, привязка к группе или адаптеру — мимо VPN или в никуда.
+        assert!(dns_of("dns: { nameserver: [system] }").is_none());
+        assert!(dns_of("dns: { nameserver: ['dhcp://Ethernet'] }").is_none());
+        assert!(with("proxy-server-nameserver: ['https://1.1.1.1/dns-query#Proxy']").is_none());
+        // Открытым текстом мимо VPN — нет; через VPN (respect-rules) — да.
+        assert!(dns_of("dns: { nameserver: [8.8.8.8] }").is_none());
+        assert!(dns_of("dns: { nameserver: ['udp://8.8.8.8'], respect-rules: yes }").is_some());
+        // «yes» — это true для ядра: respect-rules без DNS узлов получает свой DoH для них.
+        let dns = with("respect-rules: yes").unwrap();
+        assert_eq!(dns["respect-rules"], true);
+        assert_eq!(dns["proxy-server-nameserver"], json!(NODE_NAMESERVERS));
+        // Свой диапазон fake-ip: чужой мог попасть в исключённые из TUN частные сети.
+        assert_eq!(
+            with("fake-ip-range: 10.10.0.1/16").unwrap()["fake-ip-range"],
+            FAKE_IP_RANGE
+        );
+        // fallback без фильтра: ядро само включило бы geoip — фильтр с geoip: false.
+        let fallback = with("fallback: ['tls://8.8.4.4']").unwrap();
+        assert_eq!(fallback["fallback-filter"]["geoip"], false);
+        // Geo-базы и наборы правил: в политике — убираются (и с заглавными, и через запятую),
+        // в других местах — своё DNS.
+        let policy = with("nameserver-policy: { 'GEOSITE:cn': '223.5.5.5', '+.a.com,geosite:x': '1.1.1.1', '+.corp.example': '10.0.0.53' }").unwrap();
+        assert_eq!(
+            policy["nameserver-policy"],
+            json!({ "+.corp.example": "10.0.0.53" })
+        );
+        assert!(with("fake-ip-filter: ['geosite:cn']").is_none());
+        assert!(with("proxy-server-nameserver-policy: { 'rule-set:x': '1.1.1.1' }").is_none());
+        assert!(with("fake-ip-filter-mode: rule").is_none());
+        // whitelist: фильтр — что подменять, свои имена туда не попадают.
+        let white = with("fake-ip-filter-mode: whitelist, fake-ip-filter: [+.x.com]").unwrap();
+        assert_eq!(white["fake-ip-filter"], json!(["+.x.com"]));
+        // Ключи `<<: *якорь` раскрываются, как у ядра.
+        let merged = dns_of(
+            "base: &base { nameserver: ['https://1.1.1.1/dns-query'], enhanced-mode: fake-ip }\ndns: { <<: *base, ipv6: false }",
+        )
+        .unwrap();
+        assert_eq!(merged["enhanced-mode"], "fake-ip");
+        assert!(merged.get("<<").is_none());
+    }
+
+    /// Только чтение: конфиг TUN с DNS из подписки, который примет закреплённое ядро. Ядро —
+    /// `PGC_MIHOMO` (exe), проверка `-t` ничего не запускает и в сеть не ходит.
+    /// `cargo test -p ctp-app live_core_accepts -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_core_accepts_the_tun_config_with_subscription_dns() {
+        let exe = std::env::var("PGC_MIHOMO").expect("set PGC_MIHOMO to a mihomo.exe");
+        let home = std::env::temp_dir().join("agents").join("pgc-mihomo-t");
+        std::fs::create_dir_all(&home).unwrap();
+        let subs = vec![(sub("s1"), "http://127.0.0.1:9/sub.yaml".to_string())];
+        for (name, dns) in [("own", None), ("sub", dns_of(VERGE_LIKE))] {
+            let config = build_config(&subs, 7890, 9090, "k", true, dns.as_ref());
+            let path = home.join(format!("{name}.yaml"));
+            std::fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+            let out = std::process::Command::new(&exe)
+                .args(["-t", "-d"])
+                .arg(&home)
+                .arg("-f")
+                .arg(&path)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr);
+            println!("{name}: {}", text.trim());
+            assert!(out.status.success(), "{name}: {text}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Конфиги TUN для проверки утечек в Windows Sandbox (ADR-032): своё DNS и DNS подписки,
+    /// собранные этим кодом; узел подписки — SOCKS на 127.0.0.1:7891 (второе ядро в песочнице).
+    /// Пишет в `PGC_SANDBOX_OUT`: `own.json`, `sub.json`, `providers\s1.yaml`. Ничего не
+    /// запускает. `cargo test -p ctp-app write_sandbox_configs -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_sandbox_configs() {
+        let out = std::path::PathBuf::from(
+            std::env::var("PGC_SANDBOX_OUT").expect("set PGC_SANDBOX_OUT"),
+        );
+        std::fs::create_dir_all(out.join("providers")).unwrap();
+        let subscription = VERGE_LIKE.replace(
+            "{ name: a, type: socks5, server: 127.0.0.1, port: 1 }",
+            "{ name: node, type: socks5, server: 127.0.0.1, port: 7891, udp: true }",
+        );
+        std::fs::write(out.join("providers").join("s1.yaml"), &subscription).unwrap();
+        let subs = vec![(sub("s1"), "http://127.0.0.1:9/sub.yaml".to_string())];
+        for (name, dns) in [("own", None), ("sub", dns_of(&subscription))] {
+            let config = build_config(&subs, 7890, 9090, "sandbox", true, dns.as_ref());
+            std::fs::write(
+                out.join(format!("{name}.json")),
+                serde_json::to_vec_pretty(&config).unwrap(),
+            )
+            .unwrap();
+        }
     }
 
     #[test]

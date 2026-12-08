@@ -1056,12 +1056,17 @@ pub async fn proxy_remove_sub(
 
 #[tauri::command]
 pub async fn proxy_update_sub(
+    app: tauri::AppHandle,
     shared: State<'_, AppShared>,
     id: String,
 ) -> Result<ProxyState, String> {
     mihomo::update(&id)
         .await
         .map_err(|exc| format!("{exc:#}"))?;
+    // В TUN DNS берётся из подписки (ADR-032): обновлённая могла его сменить.
+    if mihomo::is_tun() {
+        reload_proxy(&app).await;
+    }
     Ok(proxy_state_of(&shared).await)
 }
 

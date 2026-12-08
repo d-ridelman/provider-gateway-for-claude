@@ -36,6 +36,8 @@ tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-dialog = "2.8.4"
 tauri-plugin-updater = "2.14.1"
 tar = { version = "0.4", default-features = false }
+# Секция `dns` из полного конфига подписки, который ядро сохраняет в файле провайдера (ADR-032).
+yaml_serde = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-registry.workspace = true
