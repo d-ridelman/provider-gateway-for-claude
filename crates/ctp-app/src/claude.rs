@@ -754,7 +754,11 @@ pub(crate) fn profile_in_use(profile: &Path) -> bool {
 
 /// Ждёт, пока Claude закроется совсем: профиль свободен несколько опросов подряд. Один
 /// свободный опрос ничего не значит — при самоперезапуске профиль на миг свободен.
-fn wait_until_closed(mut is_open: impl FnMut() -> bool, poll: std::time::Duration, free: u32) {
+pub(crate) fn wait_until_closed(
+    mut is_open: impl FnMut() -> bool,
+    poll: std::time::Duration,
+    free: u32,
+) {
     let mut quiet = 0;
     while quiet < free {
         std::thread::sleep(poll);
@@ -1001,8 +1005,14 @@ pub fn launch(
             if from_copy {
                 repair_for(&copies, &original, before.as_ref());
             }
+            // Открыт обычный Claude: `claude://` нужен ему (ответ входа), уборка — после его
+            // закрытия (ADR-031).
             if let Some(home) = &portable {
-                forget_portable(home, before_portable.as_ref());
+                if crate::regular::is_open() {
+                    forget_portable_later(home.clone());
+                } else {
+                    forget_portable(home, before_portable.as_ref());
+                }
             }
             #[cfg(windows)]
             crate::ruui::registry::put_back(&owned);
@@ -1051,9 +1061,9 @@ fn real_local_appdata() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-type Before = crate::ruui::registry::Snapshot;
+pub(crate) type Before = crate::ruui::registry::Snapshot;
 #[cfg(not(windows))]
-type Before = ();
+pub(crate) type Before = ();
 
 fn repair_for(copies: &Path, original_exe: &Path, before: Option<&Before>) {
     // Только для Claude в папке версии (`…\app-X\claude.exe` или `<package>\app\claude.exe`):
@@ -1093,13 +1103,38 @@ pub fn repair_registry(config: &Config) {
         repair_for(&copies, &original, None);
     }
     if let Some(home) = crate::installs::desktop_home().filter(|home| home.is_dir()) {
-        forget_portable(&home, None);
+        forget_portable_later(home);
     }
+}
+
+/// Ждёт ли уже уборка следа портативного закрытия обычного Claude.
+static FORGET_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `forget_portable` без снимка, но не пока открыт обычный Claude (ADR-031): его `claude://`
+/// нужен ему для ответа входа. Тогда — после его закрытия, одним ожидающим потоком.
+fn forget_portable_later(home: PathBuf) {
+    use std::sync::atomic::Ordering;
+    if !crate::regular::is_open() {
+        forget_portable(&home, None);
+        return;
+    }
+    if FORGET_WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        wait_until_closed(
+            crate::regular::is_open,
+            std::time::Duration::from_secs(5),
+            2,
+        );
+        FORGET_WAITING.store(false, Ordering::SeqCst);
+        forget_portable(&home, None);
+    });
 }
 
 /// След портативного Claude в реестре: если установлен обычный Claude — ключи
 /// возвращаются ему (как после русской копии), иначе убираются совсем.
-fn forget_portable(home: &Path, before: Option<&Before>) {
+pub(crate) fn forget_portable(home: &Path, before: Option<&Before>) {
     let installed =
         detect(&Config::default()).filter(|exe| !crate::installs::is_portable_desktop(exe));
     match installed {

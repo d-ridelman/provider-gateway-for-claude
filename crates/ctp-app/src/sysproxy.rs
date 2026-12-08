@@ -61,7 +61,7 @@ pub fn bypass_list(old: Option<&str>) -> String {
 }
 
 /// Запрещает ли групповая политика менять прокси этому пользователю.
-fn policy_block() -> Option<String> {
+pub(crate) fn policy_block() -> Option<String> {
     #[cfg(windows)]
     {
         use windows_registry::{CURRENT_USER, LOCAL_MACHINE};

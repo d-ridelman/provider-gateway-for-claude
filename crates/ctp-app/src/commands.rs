@@ -349,6 +349,18 @@ pub async fn launch_claude(
     result
 }
 
+/// Обычный Claude с аккаунтом Anthropic через VPN PGC (ADR-031). MSIX запускается через
+/// PowerShell — не в потоке окна.
+#[tauri::command]
+pub async fn launch_regular_claude(
+    shared: State<'_, AppShared>,
+) -> Result<crate::model::LaunchResult, String> {
+    let config = shared.config.lock().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::regular::launch(&config))
+        .await
+        .map_err(|exc| exc.to_string())?
+}
+
 #[tauri::command]
 pub async fn launch_claude_code(shared: State<'_, AppShared>) -> Result<String, String> {
     let config = shared.config.lock().unwrap().clone();
@@ -931,6 +943,24 @@ pub async fn proxy_set_mode(
         }
         return Err(exc);
     }
+    Ok(proxy_state_of(&shared).await)
+}
+
+/// Браузер через VPN на время входа в обычный Claude (ADR-031): `on` — включить на
+/// `mihomo::LOGIN_WINDOW`, иначе вернуть прокси Windows сразу.
+#[tauri::command]
+pub async fn proxy_login(shared: State<'_, AppShared>, on: bool) -> Result<ProxyState, String> {
+    let config = shared.config.lock().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if on {
+            mihomo::login_start(&config).map_err(|exc| format!("{exc:#}"))
+        } else {
+            mihomo::login_end();
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|exc| exc.to_string())??;
     Ok(proxy_state_of(&shared).await)
 }
 

@@ -152,7 +152,7 @@ What goes through the VPN:
 
 | Mode | Through the VPN | Rights |
 |---|---|---|
-| Claude and providers only | the gateway (provider requests, web search, model catalog), Claude from PGC (`--proxy-server`) and the Claude Code console (`HTTPS_PROXY`) | none |
+| Claude and providers only | the gateway (provider requests, web search, model catalog), Claude from PGC (`--proxy-server`), the Claude Code console (`HTTPS_PROXY`) and the regular Claude from the **Regular Claude** button | none |
 | System proxy | plus browsers and programs that use the Windows proxy (your regular Claude too) | none, so it suits domain PCs |
 | All traffic (TUN) | every program | administrator: Windows asks each time the core starts |
 
@@ -165,6 +165,12 @@ The core is not part of the app. **Download the core** gets a pinned version fro
 **TUN** starts the core with administrator rights through UAC; PGC itself stays a normal process. An elevated helper stops the core when PGC closes. Before every start, the sha256 of `mihomo.exe` itself is checked, and the file stays locked against writes until the core starts, so it cannot be swapped in the user's folder. If the UAC prompt is refused, the previous mode stays. If the core crashes, the system proxy is put back on its own and the chip turns red.
 
 A subscription address is a secret: it is kept in Credential Manager, and the window and the log show only its server. The core gets it in its own config file (`mihomo\home\config.yaml`) and keeps the downloaded node list in `mihomo\home\providers`.
+
+#### Regular Claude through the VPN
+
+**Regular Claude** at the bottom of the window opens Claude Desktop with your Anthropic account through this VPN: the installed one, or the portable one when none is installed. It is the official Claude in its usual profile; PGC only gives it the route (`--proxy-server`, the proxy variables for its Code sessions, WebRTC only through the proxy). With the VPN on and the core down, it does not start, so that it never goes direct with your account. An already open regular Claude keeps the route it was opened with: quit it, in the tray too, and press the button again.
+
+Email sign-in happens inside Claude's window, through the VPN. Google and SSO sign-in Claude opens in the Windows browser: in the Claude and providers only mode press **Browser through the VPN for 5 minutes** in Proxy and VPN first, and the Windows proxy leads into the VPN for five minutes, then comes back as it was. In the System proxy and All traffic modes the browser already goes through the VPN.
 
 ### Claude without installing
 

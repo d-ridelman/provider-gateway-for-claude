@@ -301,6 +301,7 @@ pub fn apply_with(current: impl FnOnce() -> Config) -> Result<Option<u16>> {
         tracing::warn!(error = %format!("{exc:#}"), "system proxy not restored");
     }
     if !config.proxy.is_on() {
+        login_clear();
         stop();
         set_error(None);
         ctp_gateway::proxy::set(None);
@@ -309,17 +310,163 @@ pub fn apply_with(current: impl FnOnce() -> Config) -> Result<Option<u16>> {
     if config.proxy.port != 0 {
         ctp_gateway::proxy::set(Some(proxy_url(config.proxy.port)));
     }
-    let changed = start(config).inspect_err(|exc| set_error(Some(format!("{exc:#}"))))?;
+    let changed = start(config).inspect_err(|exc| {
+        login_clear();
+        set_error(Some(format!("{exc:#}")));
+    })?;
     let port = changed.unwrap_or(config.proxy.port);
     ctp_gateway::proxy::set(Some(proxy_url(port)));
-    if config.proxy.mode == "system" {
-        crate::sysproxy::enable(port)?;
+    match system_proxy_for(&config.proxy.mode, login_left().is_some()) {
+        SystemProxy::Mode => {
+            login_clear();
+            crate::sysproxy::enable(port)?;
+        }
+        // Окно входа ещё идёт: прокси Windows снова наш до его конца (ADR-031).
+        SystemProxy::Login => {
+            if let Err(exc) = crate::sysproxy::enable(port) {
+                login_clear();
+                let _ = crate::sysproxy::disable();
+                tracing::warn!(error = %format!("{exc:#}"), "sign-in system proxy not set");
+            }
+        }
+        SystemProxy::None => login_clear(),
     }
     Ok(changed)
 }
 
+/// Кому нужен прокси Windows после применения режима.
+#[derive(Debug, PartialEq, Eq)]
+enum SystemProxy {
+    /// Режим «Системный прокси».
+    Mode,
+    /// Режим `app` с идущим окном входа в обычный Claude.
+    Login,
+    None,
+}
+
+fn system_proxy_for(mode: &str, login: bool) -> SystemProxy {
+    match mode {
+        "system" => SystemProxy::Mode,
+        "app" if login => SystemProxy::Login,
+        _ => SystemProxy::None,
+    }
+}
+
+// ---------- браузер через VPN на время входа (ADR-031) ----------
+
+/// Сколько идёт окно входа: войти через Google и вернуться в Claude.
+pub const LOGIN_WINDOW: Duration = Duration::from_secs(300);
+/// Конец окна входа, пока оно идёт.
+static LOGIN_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Сколько секунд окна входа осталось.
+pub fn login_left() -> Option<u64> {
+    let until = (*LOGIN_UNTIL.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let left = until.checked_duration_since(Instant::now())?;
+    Some(left.as_secs().max(1))
+}
+
+fn login_clear() {
+    LOGIN_UNTIL.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+/// Маршрут для программ мимо шлюза (ADR-031), когда применение режима, если оно идёт, уже
+/// закончилось: работает ли ядро и его настоящий адрес (занятый порт ядро меняет при старте).
+pub fn settled_route() -> (bool, Option<String>) {
+    let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
+    (running(), ctp_gateway::proxy::current())
+}
+
+/// Порт ядра, на который сейчас смотрит шлюз: он, а не сохранённый, если сохранить новый не
+/// вышло.
+fn live_port(saved: u16) -> u16 {
+    port_of(ctp_gateway::proxy::current().as_deref(), saved)
+}
+
+fn port_of(url: Option<&str>, saved: u16) -> u16 {
+    url.and_then(|url| url.rsplit(':').next()?.parse().ok())
+        .unwrap_or(saved)
+}
+
+/// Режим `app`: прокси Windows на ядро на `LOGIN_WINDOW` — браузер, в котором обычный Claude
+/// открывает вход через Google, идёт через VPN. Прежние настройки вернёт `login_end` или таймер.
+pub fn login_start(config: &Config) -> Result<()> {
+    let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
+    match config.proxy.mode.as_str() {
+        "app" => {}
+        "system" | "tun" => bail!(
+            "{}",
+            tr!(
+                "в этом режиме браузер и так идёт через VPN — для входа ничего включать не нужно",
+                "in this mode the browser already goes through the VPN; nothing to turn on for sign-in"
+            )
+        ),
+        _ => bail!(
+            "{}",
+            tr!(
+                "VPN выключен — сначала выберите режим «Только Claude и провайдеры»",
+                "the VPN is off; choose the Claude and providers only mode first"
+            )
+        ),
+    }
+    ensure!(
+        running(),
+        "{}",
+        tr!(
+            "ядро mihomo не работает — браузер не пойдёт через VPN",
+            "the mihomo core is not running, so the browser would not go through the VPN"
+        )
+    );
+    if crate::sysproxy::policy_block().is_some() {
+        bail!(
+            "{}",
+            tr!(
+                "прокси Windows закреплён групповой политикой — браузер через VPN на время входа не включить. Войдите по почте: этот вход идёт в окне Claude через VPN",
+                "the Windows proxy is locked by a group policy, so the browser cannot go through the VPN for sign-in. Sign in by email: that sign-in happens in Claude's window through the VPN"
+            )
+        );
+    }
+    if let Err(exc) = crate::sysproxy::enable(live_port(config.proxy.port)) {
+        // WinINet отказал: VPN работает, красным быть нечему — состояние прокси Windows не наше.
+        let _ = crate::sysproxy::disable();
+        return Err(exc);
+    }
+    let until = Instant::now() + LOGIN_WINDOW;
+    *LOGIN_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(until);
+    std::thread::spawn(move || {
+        std::thread::sleep(LOGIN_WINDOW);
+        login_close(Some(until));
+    });
+    tracing::info!("sign-in system proxy on");
+    Ok(())
+}
+
+/// Конец окна входа: прокси Windows — как до него. В режиме «Системный прокси» он не наш.
+pub fn login_end() {
+    login_close(None);
+}
+
+/// `only` — закрыть только это окно (таймер): продлённое, закрытое или сменённое режимом окно
+/// уже не его. Проверка и закрытие — под одной блокировкой с применением режима.
+fn login_close(only: Option<Instant>) {
+    let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut login = LOGIN_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+    if only.is_some_and(|until| *login != Some(until)) {
+        return;
+    }
+    let was = login.take();
+    drop(login);
+    if was.is_some() {
+        if let Err(exc) = crate::sysproxy::disable() {
+            tracing::warn!(error = %format!("{exc:#}"), "sign-in system proxy not restored");
+        }
+        tracing::info!("sign-in system proxy off");
+    }
+}
+
 /// Выход из приложения: ядро останавливается, системный прокси возвращается.
 pub fn shutdown() {
+    login_clear();
     stop();
     if let Err(exc) = crate::sysproxy::disable() {
         tracing::warn!(error = %format!("{exc:#}"), "system proxy not restored");
@@ -386,10 +533,15 @@ fn watch(generation: u64) {
             if let Err(exc) = crate::sysproxy::disable() {
                 tracing::warn!(error = %format!("{exc:#}"), "system proxy not restored");
             }
+            let again = restart && restart_allowed(Instant::now());
+            // Без перезапуска окну входа нечего отсчитывать: прокси Windows уже прежний.
+            if !again {
+                login_clear();
+            }
             drop(applying);
             // Упало после сна или смены сети — поднимаем снова тем же путём, что при старте
             // (порт, системный прокси); не больше двух раз за 10 минут, иначе ошибка остаётся.
-            if restart && restart_allowed(Instant::now()) {
+            if again {
                 std::thread::sleep(Duration::from_secs(3));
                 if let Some(hook) = ON_CRASH.get() {
                     tracing::info!("restarting the mihomo core");
@@ -663,6 +815,8 @@ pub struct ProxyState {
     pub error: Option<String>,
     /// Системный прокси: включён ли он сейчас нами, или почему не вышло.
     pub system: Option<crate::sysproxy::Status>,
+    /// Окно входа в обычный Claude: сколько секунд браузер ещё идёт через VPN (ADR-031).
+    pub login_left: Option<u64>,
 }
 
 fn api() -> Option<(String, String, Vec<String>)> {
@@ -788,6 +942,7 @@ pub async fn state(config: &Config) -> ProxyState {
     state.core_version = installed_version();
     state.pinned_version = VERSION.into();
     state.system = crate::sysproxy::status();
+    state.login_left = login_left();
     state
 }
 
@@ -1149,6 +1304,30 @@ mod tests {
             name: id.to_uppercase(),
             interval_hours: 6,
         }
+    }
+
+    #[test]
+    fn the_sign_in_window_keeps_the_windows_proxy_only_in_app_mode() {
+        assert_eq!(system_proxy_for("system", false), SystemProxy::Mode);
+        assert_eq!(
+            system_proxy_for("system", true),
+            SystemProxy::Mode,
+            "the mode owns it"
+        );
+        assert_eq!(system_proxy_for("app", true), SystemProxy::Login);
+        assert_eq!(system_proxy_for("app", false), SystemProxy::None);
+        assert_eq!(
+            system_proxy_for("tun", true),
+            SystemProxy::None,
+            "TUN covers the browser"
+        );
+    }
+
+    #[test]
+    fn the_sign_in_proxy_takes_the_port_the_core_really_has() {
+        assert_eq!(port_of(Some("http://127.0.0.1:18011"), 17990), 18011);
+        assert_eq!(port_of(None, 17990), 17990);
+        assert_eq!(port_of(Some("http://127.0.0.1:x"), 17990), 17990);
     }
 
     #[test]

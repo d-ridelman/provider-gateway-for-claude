@@ -50,7 +50,7 @@ const el = Object.fromEntries(
     "formSubtitle", "formKindBadge", "formKeyBadge", "idInput", "nameInput", "kindInput", "baseInput",
     "keyInput", "keyHint", "clearKeyBtn", "modelsInput", "maxEffortInput", "defaultEffortInput",
     "aliasBox", "aliasList", "windowBox", "windowList", "bodyBox", "bodyList", "deleteBtn", "formNotice", "settingsPanel", "portInput", "languageInput",
-    "claudePathInput", "codeDirInput", "compactWindowInput", "launchCodeBtn", "detectedClaude", "tokenInput", "russianInput",
+    "claudePathInput", "codeDirInput", "compactWindowInput", "launchCodeBtn", "launchRegularBtn", "detectedClaude", "tokenInput", "russianInput",
     "builtinBrowserInput", "artifactsInput", "coworkModeInput", "coworkModeHint",
     "claudeState", "claudeStateText", "langBtn", "themeBtn", "themeInput",
     "russianFileHint", "claudeWarn", "claudeCheckList", "startBtn", "stopBtn", "launchBtn", "modelCount",
@@ -221,7 +221,8 @@ function renderClaudeState() {
     return;
   }
   el.claudeStateText.textContent = t(run.stale ? "claudeState.stale" : "claudeState.open");
-  el.claudeState.title = t(run.stale ? "claudeState.staleTitle" : "claudeState.openTitle");
+  // The line may be cut in a narrow window: the hover says it whole.
+  el.claudeState.title = `${el.claudeStateText.textContent}\n${t(run.stale ? "claudeState.staleTitle" : "claudeState.openTitle")}`;
 }
 
 async function pollStatus() {
@@ -924,9 +925,15 @@ async function refreshProxy() {
   } catch {
     return;
   }
-  // Nothing changed: no redraw, so keyboard focus on a node or a button stays put.
-  if (JSON.stringify(fresh) === JSON.stringify(state.proxy)) return;
+  // Nothing changed: no redraw, so keyboard focus on a node or a button stays put. The sign-in
+  // countdown ticks on every poll: it alone redraws only its own line.
+  const shape = (p) => JSON.stringify({ ...p, loginLeft: !!p?.loginLeft });
+  const same = shape(fresh) === shape(state.proxy);
   state.proxy = fresh;
+  if (same) {
+    if (state.view === "proxy") renderLogin(fresh);
+    return;
+  }
   renderChip();
   if (state.view === "proxy") renderProxy();
 }
@@ -1008,8 +1015,43 @@ function renderProxy() {
   }
   el.proxyCoreBtn.classList.toggle("primary", !p.coreVersion);
   el.proxyCoreBtn.classList.toggle("ghost", !!p.coreVersion);
+  renderLogin(p);
   renderSubs(p);
   renderNodes(p);
+}
+
+// The browser through the VPN while signing in to the regular Claude (ADR-031): only the
+// "Claude and providers only" mode needs it; the whole-PC modes already cover the browser.
+function renderLogin(p) {
+  const left = p.loginLeft;
+  const app = p.mode === "app";
+  const button = $("loginBtn");
+  button.classList.toggle("hidden", !app);
+  if (!button.dataset.busy) {
+    button.textContent = t(left ? "proxy.loginDone" : "proxy.loginStart");
+    button.disabled = !left && !p.running;
+  }
+  $("loginHint").classList.toggle("hidden", !app || !!left);
+  const time = left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : "";
+  const line = left ? t("proxy.loginLeft", { time })
+    : p.mode === "off" ? t("proxy.loginVpnOff")
+      : app ? "" : t("proxy.loginNotNeeded");
+  $("loginLine").textContent = line;
+  $("loginLine").classList.toggle("hidden", !line);
+}
+
+async function toggleLogin() {
+  const on = !state.proxy?.loginLeft;
+  const button = $("loginBtn");
+  button.dataset.busy = "1";
+  let ok;
+  try {
+    ok = await proxyCall("proxy_login", { on }, button, t("proxy.loginBusy"));
+  } finally {
+    delete button.dataset.busy;
+    if (state.proxy && state.view === "proxy") renderLogin(state.proxy);
+  }
+  if (ok) toast(t(on ? "proxy.loginOn" : "proxy.loginOff"), "good");
 }
 
 function renderSubs(p) {
@@ -1556,6 +1598,8 @@ function bind() {
   el.stopBtn.addEventListener("click", stopGateway);
   el.launchBtn.addEventListener("click", launchClaude);
   el.launchCodeBtn.addEventListener("click", launchClaudeCode);
+  el.launchRegularBtn.addEventListener("click", launchRegularClaude);
+  $("loginBtn").addEventListener("click", toggleLogin);
 
   el.logsBtn.addEventListener("click", toggleLogs);
   $("refreshLogsBtn").addEventListener("click", refreshLogs);
@@ -2092,6 +2136,26 @@ async function launchClaude() {
     // Claude needs a few seconds to take the profile lock: ask again now and a bit later.
     pollStatus();
     setTimeout(pollStatus, 4000);
+  }
+}
+
+// The regular Claude (ADR-031): needs no gateway, only the VPN when it is on.
+let launchingRegular = false;
+
+async function launchRegularClaude() {
+  if (launchingRegular) return;
+  launchingRegular = true;
+  try {
+    await busy(el.launchRegularBtn, t("actions.launching"), async () => {
+      try {
+        const result = await invoke("launch_regular_claude");
+        toast(result.message, result.warning ? "error" : "good");
+      } catch (exc) {
+        toast(formatError(exc), "error");
+      }
+    });
+  } finally {
+    launchingRegular = false;
   }
 }
 

@@ -12,6 +12,7 @@ pub mod kit;
 pub mod mihomo;
 pub mod model;
 pub mod msix;
+pub mod regular;
 pub mod runtime;
 pub mod ruui;
 pub mod state;
@@ -157,6 +158,7 @@ pub fn run() {
             commands::set_ui,
             commands::launch_claude,
             commands::launch_claude_code,
+            commands::launch_regular_claude,
             commands::connect_check,
             commands::connect_open,
             commands::connect_apply,
@@ -175,6 +177,7 @@ pub fn run() {
             commands::download_desktop,
             commands::proxy_state,
             commands::proxy_set_mode,
+            commands::proxy_login,
             commands::proxy_download_core,
             commands::proxy_add_sub,
             commands::proxy_remove_sub,

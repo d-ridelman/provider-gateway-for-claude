@@ -1568,6 +1568,16 @@ pub mod registry {
     pub struct Keys(Vec<(String, String, String)>);
 
     pub fn capture(paths: &[&str]) -> Keys {
+        capture_where(paths, |_| true)
+    }
+
+    /// То же, без значений, что ведут в `root`: след прошлого запуска портативного Claude, если
+    /// его ещё не убрали, возвращать нечего (ADR-031).
+    pub fn capture_without(paths: &[&str], root: &Path) -> Keys {
+        capture_where(paths, |text| !mentions(text, root))
+    }
+
+    fn capture_where(paths: &[&str], keep: impl Fn(&str) -> bool) -> Keys {
         let mut out = Vec::new();
         for path in paths {
             let Ok(key) = CURRENT_USER.open(path) else {
@@ -1577,7 +1587,9 @@ pub mod registry {
                 continue;
             };
             for (name, value) in values {
-                if let Ok(text) = String::try_from(value) {
+                if let Ok(text) = String::try_from(value)
+                    && keep(&text)
+                {
                     out.push((path.to_string(), name, text));
                 }
             }

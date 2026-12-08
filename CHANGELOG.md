@@ -4,6 +4,15 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- **Regular Claude through PGC's VPN.** A new **Regular Claude** button at the bottom of the window opens Claude Desktop with your Anthropic account: the installed one (Squirrel, MSIX or the path from the settings), or the portable one when none is installed. It is the official Claude in its usual profile: PGC builds no copy, writes nothing into its profile and gives it nothing of the gateway. With the VPN on, Claude gets `--proxy-server` to the core and the proxy variables for its Code sessions in every mode, and WebRTC may not go around the proxy. Checked on a portable Claude in a temporary profile: every TCP connection of its processes went through the proxy, none went direct. When the VPN is on but the core is not running, Claude is not started, so that it never goes direct with your account; with the VPN off it starts direct and the window says so. If the regular Claude is already open, PGC shows it and reads the command line of its main process: when it runs without the current route (opened elsewhere, with another VPN mode, or restarted by itself after an update or at sign-in to Windows), the window says to quit it and press the button again; PGC never closes it. A portable Claude opened this way keeps its `claude://` link until it closes, so Google sign-in returns to it (ADR-031).
+- **Browser through the VPN for sign-in.** Claude opens Google and SSO sign-in in the Windows browser. In the **Claude and providers only** mode, **Browser through the VPN for 5 minutes** in **Proxy and VPN** points the Windows proxy at the core for five minutes, and **Restore the Windows proxy** ends it sooner; the previous settings come back the same way as after the System proxy mode, also on exit. Email sign-in happens inside Claude's window and needs nothing. In the System proxy and All traffic modes the browser already goes through the VPN. If a group policy locks the Windows proxy, the window says so (ADR-031).
+
+### Fixed
+
+- **A narrow window no longer pushes the last footer button off the edge** when the Claude state line is shown: the line is cut with an ellipsis, and its hover gives the whole text.
+
 ## [0.2.8] - 2026-12-04
 
 ### Added

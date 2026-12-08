@@ -113,6 +113,11 @@ const STUB = String.raw`
     proxy_add_sub: () => scenario === "error" ? fail("The subscription address must start with https:// or http://") : proxy,
     proxy_remove_sub: () => proxy, proxy_update_sub: () => proxy, proxy_select: (a) => { proxy = { ...proxy, selected: a.name }; return proxy; },
     proxy_measure: () => proxy,
+    // The regular Claude (ADR-031): "error" — the core is down; everything else — started.
+    launch_regular_claude: () => scenario === "error"
+      ? fail(lang === "ru" ? "VPN в PGC включён, но ядро mihomo не работает — обычный Claude не запущен, чтобы он не пошёл напрямую." : "VPN is on in PGC, but the mihomo core is not running, so the regular Claude was not started: it would go direct.")
+      : ({ message: "The regular Claude started (PID 4343) through PGC's VPN.", warning: false }),
+    proxy_login: (a) => { proxy = { ...proxy, loginLeft: a.on ? 300 : null }; return proxy; },
     // Connect a project (agent-kit): "kitnonode" — no Node; "kitnorepo" — not a git repository;
     // "kitold" — an installed copy that cannot give a plan; "kitlong" — a long path; "error" — the
     // install fails; everything else — ready, then the inspection and a plan.
@@ -203,7 +208,8 @@ const STUB = String.raw`
       { id: "ci:a1b2c3d4e5", cmd: "npm test -- --shard \${{ matrix.n }}", kind: "test", source: src(".github/workflows/ci.yml", 40), why: L("шаг CI, которому нужен сам CI (значение из matrix)", "a CI step that needs the CI itself (a matrix value)") },
     ],
   };
-  const vpn = scenario === "vpn" || scenario === "vpnerror" || scenario === "vpnlong";
+  // vpnlogin: on, with the sign-in window of the regular Claude running (ADR-031).
+  const vpn = scenario === "vpn" || scenario === "vpnerror" || scenario === "vpnlong" || scenario === "vpnlogin";
   const node = (sub, label, kind, delay) => ({ name: sub + "|" + label, label, sub, kind, delay });
   const longName = "🇳🇱 Netherlands · Amsterdam · premium node with an unusually long name 01";
   let proxy = vpn ? {
@@ -222,7 +228,8 @@ const STUB = String.raw`
     error: scenario !== "vpnerror" ? null : lang === "ru"
       ? "настройки прокси Windows закреплены групповой политикой — системный прокси здесь не включить; режим «Только Claude и провайдеры» работает"
       : "Windows proxy settings are locked by a group policy, so the system proxy cannot be set here; the Claude and providers only mode works",
-    system: scenario === "vpnerror" ? { on: false, error: null } : null,
+    system: scenario === "vpnerror" ? { on: false, error: null } : scenario === "vpnlogin" ? { on: true, error: null } : null,
+    loginLeft: scenario === "vpnlogin" ? 263 : null,
   } : { mode: "off", running: false, tun: false, port: 0, coreVersion: null, pinnedVersion: "v1.19.34", selected: null, autoNow: null, nodes: [], subs: [], error: null, system: null };
   const listeners = {};
   const downloadStub = async (id) => {
@@ -285,6 +292,9 @@ const SCREENS = {
   settings: "document.getElementById('settingsBtn').click()",
   dialog: "document.getElementById('deleteBtn').click()",
   launch: "document.getElementById('launchBtn').click()",
+  regular: "document.getElementById('launchRegularBtn').click()",
+  // The proxy page scrolled to the regular Claude group.
+  proxyregular: "(async () => { document.getElementById('proxyBtn').click(); await new Promise((r) => setTimeout(r, 400)); document.getElementById('loginLine').closest('.group').scrollIntoView({ block: 'center' }); })()",
   // A disabled button under the pointer must stay readable (it was dark text on a dark hover fill).
   hoverlaunch: "hover:#launchBtn",
   hoverstop: "hover:#stopBtn",
@@ -395,6 +405,15 @@ add("vpn", "proxy", [1], ["dark"], "en");
 add("vpnerror", "proxy", [1], ["light", "dark"]);
 add("vpnlong", "proxy", [1, 2], ["dark"]);
 add("vpn", "proxyask", [1], ["dark"]);
+// The regular Claude (ADR-031): the group in app mode, the sign-in window running, other modes,
+// the footer button and its refusal when the core is down.
+add("vpn", "proxyregular", [1, 2], ["light", "dark"]);
+add("vpnlogin", "proxyregular", [0, 1, 2], ["light", "dark"]);
+add("vpnlogin", "proxyregular", [1], ["dark"], "en");
+add("vpnerror", "proxyregular", [1], ["dark"]);
+add("normal", "proxyregular", [1], ["light"]);
+add("normal", "regular", [1, 2], ["light", "dark"]);
+add("error", "regular", [1], ["dark"]);
 add("vpn", "main", [1], ["light", "dark"]);
 add("vpnerror", "main", [1], ["dark"]);
 // Connect a project: empty panel, ready, blockers, the inspection with a plan, an old copy,
@@ -603,7 +622,7 @@ if (args.includes("--detect")) {
   const bin = versions.length && path.join(pluginRoot, versions.at(-1), "skills", "impeccable", "scripts", "impeccable.cmd");
   if (!bin || !fs.existsSync(bin)) throw new Error("the Impeccable plugin is not installed: claude plugin enable impeccable@impeccable --scope local");
   const pages = ["normal", "normal&view=settings", "empty", "stale", "warn", "error", "long&view=settings", "forceddark", "forceddark&view=settings", "forcedlight", "normal&lang=en&view=settings",
-    "normal&view=proxy", "vpn&view=proxy", "vpnerror&view=proxy", "vpnlong&view=proxy", "vpn&lang=en&view=proxy", "forceddark&view=proxy", "portable&view=settings", "normal&view=project", "kitnonode&view=project", "kitlong&view=project"];
+    "normal&view=proxy", "vpn&view=proxy", "vpnerror&view=proxy", "vpnlong&view=proxy", "vpn&lang=en&view=proxy", "vpnlogin&view=proxy", "forceddark&view=proxy", "portable&view=settings", "normal&view=project", "kitnonode&view=project", "kitlong&view=project"];
   let failed = 0;
   for (const page of pages) {
     const url = `${base}/?s=${page}`;

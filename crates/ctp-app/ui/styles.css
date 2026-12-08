@@ -558,12 +558,16 @@ button:focus-visible { outline-offset: -4px; }
 #modelCount { font-size: var(--fs-sm); white-space: nowrap; }
 .claude-state {
   display: inline-flex; align-items: center; gap: 8px;
+  min-width: 0;
   padding: 5px 10px;
   border: 1px solid var(--line);
   color: var(--muted);
   font: 400 var(--fs-xs)/16px var(--mono);
   white-space: nowrap;
 }
+/* A narrow window: the buttons keep their size, the Claude state line is cut (it has a title). */
+#claudeStateText { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.actions-right { flex-shrink: 0; }
 .actions button { white-space: nowrap; }
 /* The model count is the least important thing in the footer: it goes first when it is tight. */
 @media (max-width: 1000px) { #modelCount { display: none; } }

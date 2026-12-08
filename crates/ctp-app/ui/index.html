@@ -325,6 +325,16 @@
           </section>
 
           <section class="group">
+            <h3 class="group-title" data-i18n="proxy.groupRegular"></h3>
+            <div class="field">
+              <p class="muted small no-margin" data-i18n="proxy.regularHint"></p>
+              <p id="loginLine" class="small no-margin" aria-live="polite"></p>
+              <div><button type="button" id="loginBtn" class="ghost small"></button></div>
+              <small id="loginHint" data-i18n="proxy.loginHint"></small>
+            </div>
+          </section>
+
+          <section class="group">
             <div class="field-head group-head">
               <h3 class="group-title" data-i18n="proxy.groupNodes"></h3>
               <button type="button" id="measureBtn" class="ghost small" data-i18n="proxy.measure"></button>
@@ -562,6 +572,7 @@
       <div class="actions-right">
         <button type="button" id="startBtn"></button>
         <button type="button" id="stopBtn" class="ghost" data-i18n="actions.stop"></button>
+        <button type="button" id="launchRegularBtn" class="ghost" data-i18n="actions.regular" data-i18n-title="actions.regularTitle"></button>
         <button type="button" id="launchCodeBtn" class="ghost" disabled data-i18n="actions.code" data-i18n-title="actions.codeTitle"></button>
         <button type="button" id="launchBtn" class="primary" disabled data-i18n="actions.openClaude" data-i18n-title="actions.openClaudeTitle"></button>
       </div>

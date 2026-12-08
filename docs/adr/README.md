@@ -59,3 +59,4 @@
 | [028](028-shortcut-icon-per-version.md) | Ярлыки PGC берут значок из файла своей версии: кнопка на панели не залипает | Accepted |
 | [029](029-request-fields-per-model.md) | Поля запроса по модели: закрепить эндпоинт или тариф одной модели из окна | Accepted |
 | [030](030-provider-defaults-and-ollama-window.md) | Свои настройки OpenCode, OpenRouter и Ollama по адресу; окно Ollama проверяется до отправки | Accepted |
+| [031](031-regular-claude-through-the-vpn.md) | Обычный Claude через VPN PGC; браузер через VPN на время входа | Accepted |
