@@ -700,7 +700,7 @@ if (args.includes("--detect")) {
   if (!bin || !fs.existsSync(bin)) throw new Error("the Impeccable plugin is not installed: claude plugin enable impeccable@impeccable --scope local");
   const pages = ["normal", "normal&view=settings", "empty", "stale", "warn", "error", "long&view=settings", "warn&view=settings", "warn&lang=en&view=settings", "forceddark", "forceddark&view=settings", "forcedlight", "normal&lang=en&view=settings",
     "normal&view=proxy", "vpn&view=proxy", "vpnerror&view=proxy", "vpnlong&view=proxy", "vpn&lang=en&view=proxy", "vpnlogin&view=proxy", "forceddark&view=proxy", "portable&view=settings", "normal&view=project", "kitnonode&view=project", "kitlong&view=project",
-    "claudeold&view=settings", "claudeupdating&view=settings", "update&view=settings", "updatemanual&lang=en&view=settings"];
+    "claudeold&view=settings", "claudeupdating&view=settings", "update&view=settings", "updatemanual&lang=en&view=settings", "accounts", "accountslong"];
   let failed = 0;
   for (const page of pages) {
     const url = `${base}/?s=${page}`;

@@ -680,7 +680,7 @@ pub fn open_in_browser(url: &str) {
 enum Ticket {
     Pending {
         url: String,
-        task: tauri::async_runtime::JoinHandle<()>,
+        task: tokio::task::AbortHandle,
     },
     Done(Login),
     Failed(String),
@@ -833,7 +833,9 @@ pub async fn account_login(
             tracing::info!(why = %why, "sign-in did not finish");
         }
         logins.finish(&owned, result);
-    });
+    })
+    .inner()
+    .abort_handle();
     tickets.insert(
         ticket.clone(),
         Ticket::Pending {
@@ -1073,7 +1075,8 @@ mod tests {
             .await;
         let logins = Logins::default();
         let (http, url) = (http().unwrap(), format!("{}/token", server.uri()));
-        let task = tauri::async_runtime::spawn(async move {
+        // tokio, а не рантайм Tauri: тот глобальный, и тест `runtime` ставит его сам.
+        let task = tokio::spawn(async move {
             let step = Duration::from_millis(20);
             let _ = poll(
                 &http,
@@ -1085,7 +1088,8 @@ mod tests {
                 Duration::ZERO,
             )
             .await;
-        });
+        })
+        .abort_handle();
         logins.tickets.lock().unwrap().insert(
             "t".into(),
             Ticket::Pending {
