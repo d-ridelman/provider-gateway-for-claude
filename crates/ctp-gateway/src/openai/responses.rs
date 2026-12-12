@@ -238,14 +238,23 @@ fn usage(response: &Value) -> Value {
     })
 }
 
-/// Статус отказа по его коду: лимиты — 429, перегрузка — 503, прочее — 500. Текст — тело
-/// ошибки как есть: по нему `error::classify` и `no_retry` решают, что сказать Claude.
+/// Статус отказа по его коду (коды SIWC — errors-and-recovery): лимиты — 429, перегрузка —
+/// 503, вход — 401, план или доступ — 403, неподдерживаемое в запросе — 400, прочее — 500.
+/// Отказ не 5xx Claude Code не повторяет. Текст — тело ошибки как есть: по нему
+/// `error::classify` и `no_retry` решают, что сказать Claude.
 fn failure(error: &Value) -> (u16, String) {
     let code = error["code"].as_str().unwrap_or("");
-    let status = if code.contains("limit") || code.contains("quota") {
+    let has = |part: &str| code.contains(part);
+    let status = if has("limit") || has("quota") {
         429
-    } else if code.contains("unavailable") || code.contains("overloaded") {
+    } else if has("unavailable") || has("overloaded") {
         503
+    } else if has("invalid_user") {
+        401
+    } else if has("not_eligible") || has("not_supported") || has("not_authorized") {
+        403
+    } else if has("unsupported") {
+        400
     } else {
         500
     };
@@ -449,6 +458,20 @@ mod tests {
             .unwrap_err();
         assert_eq!(status, 429);
         assert!(crate::error::no_retry(&text), "{text}");
+        // Нет подходящего плана посреди потока — 403, а не 500, который Claude Code повторил бы.
+        let code = |code: &str| {
+            Chunks::default()
+                .on_event(
+                    &json!({"type": "response.failed", "response": {"error": {"code": code}}}),
+                )
+                .unwrap_err()
+                .0
+        };
+        assert_eq!(code("subscription_sharing_user_not_eligible"), 403);
+        assert_eq!(code("subscription_sharing_invalid_user"), 401);
+        assert_eq!(code("subscription_sharing_unsupported_capability"), 400);
+        assert_eq!(code("subscription_sharing_usage_unavailable"), 503);
+        assert_eq!(code("server_error"), 500);
     }
 
     #[test]
