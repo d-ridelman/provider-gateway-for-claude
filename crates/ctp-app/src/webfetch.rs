@@ -43,6 +43,16 @@ fn page_text(result: &str) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+/// Окно идёт через прокси приложения, если он включён: в режиме `app` прокси Windows нет, и
+/// claude.ai открылся бы напрямую — из закрытой страны это страница региона, а не перевод.
+/// Прокси — аргумент браузера WebView2, а вебвью с другими аргументами должны жить в своей
+/// папке данных (иначе окно не создастся рядом с главным): папка — на каждый порт ядра.
+fn vpn_window(proxy: Option<&str>) -> Option<(tauri::Url, String)> {
+    let url = tauri::Url::parse(proxy?).ok()?;
+    let port = url.port_or_known_default()?;
+    matches!(url.scheme(), "http" | "socks5").then(|| (url, format!("webview-vpn-{port}")))
+}
+
 /// В тестах окна нет: создание окна тянет comctl32 v6, а у тестового exe нет манифеста
 /// приложения — он бы не запустился вовсе (STATUS_ENTRYPOINT_NOT_FOUND).
 #[cfg(test)]
@@ -143,15 +153,20 @@ pub fn fetch_json(url: &str, show: bool) -> Result<String> {
     if let Some(stale) = app.get_webview_window(LABEL) {
         let _ = stale.destroy();
     }
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url.parse()?))
+    let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url.parse()?))
         .title(tr!(
             "Provider Gateway for Claude — загрузка перевода",
             "Provider Gateway for Claude — downloading the translation"
         ))
         .inner_size(560.0, 640.0)
         .center()
-        .visible(false)
-        .build()?;
+        .visible(false);
+    if let Some((proxy, dir)) = vpn_window(ctp_gateway::proxy::current().as_deref())
+        && let Some(base) = crate::claude::base_dir()
+    {
+        builder = builder.proxy_url(proxy).data_directory(base.join(dir));
+    }
+    let window = builder.build()?;
     // Окно не переживает загрузку ни при каком исходе.
     struct Close(tauri::WebviewWindow);
     impl Drop for Close {
@@ -216,5 +231,15 @@ mod tests {
         assert_eq!(page_text("null"), None);
         assert_eq!(page_text(r#""""#), None);
         assert_eq!(page_text(""), None); // exception or no result
+    }
+
+    #[test]
+    fn vpn_window_goes_through_the_app_proxy_in_its_own_profile() {
+        let (url, dir) = vpn_window(Some("http://127.0.0.1:7890")).unwrap();
+        assert_eq!(url.as_str(), "http://127.0.0.1:7890/");
+        assert_eq!(dir, "webview-vpn-7890");
+        assert!(vpn_window(None).is_none());
+        assert!(vpn_window(Some("not a url")).is_none());
+        assert!(vpn_window(Some("https://127.0.0.1:7890")).is_none());
     }
 }
