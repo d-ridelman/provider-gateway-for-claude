@@ -1,6 +1,7 @@
 # ADR-035. Вход в провайдера через аккаунт: подписка вместо ключа API
 
-- Status: Proposed
+- Status: Accepted (состав одобрен владельцем 2026-12-12: ChatGPT, GitHub Copilot, OpenRouter,
+  шаблон Kimi Code по ключу; живой вход на учётках владельца не проверялся)
 - Date: 2026-12-12
 
 ## Context
@@ -78,9 +79,15 @@ access-токеном, который живёт от минут до часов
 - **Форма провайдера.** Пресеты с входом через аккаунт показывают вместо поля ключа блок
   «Вход»: кнопка «Войти через аккаунт» → код крупно, кнопка «Скопировать», ссылка «Открыть
   страницу входа», «Отмена» и ожидание; после входа — «Вход выполнен: аккаунт (план)» и
-  «Выйти». «Выйти» стирает запись в Credential Manager. Отзыв токена у провайдера — там, где
-  у него есть такой адрес. «Загрузить модели» и «Проверить» ходят с тем же `Account`. Блок
-  отдельный: форма может перестроиться, он переезжает целиком.
+  «Выйти». «Выйти» стирает запись в Credential Manager. Токен ChatGPT заодно отзывается у
+  OpenAI (`revocation_endpoint`); у GitHub отзыв требует секрета приложения, его у PGC нет —
+  форма говорит, где отозвать доступ самому. «Загрузить модели» и «Проверить» ходят с тем же
+  `Account`, что шлюз: одноразовый refresh-токен не обновляют два хозяина. Блок отдельный:
+  форма может перестроиться, он переезжает целиком.
+- **Вход до сохранения формы.** Вход выдаёт квитанцию: секрет и `Account` живут в памяти
+  приложения, пока форму не сохранили, как введённый, но не сохранённый ключ. «Сохранить»
+  пишет секрет под ID провайдера тем же путём, что ключ (с откатом при сбое записи
+  конфига), и с этого момента `Account` пишет обновлённые токены туда же.
 - **Вход, который выдаёт ключ** (OpenRouter), — не `Account`: приложение кладёт полученный
   ключ в Credential Manager, как введённый руками, и дальше всё как сейчас.
 - **Только свой `client_id`.** PGC не входит под `client_id` чужого CLI (Codex, gemini-cli,
@@ -94,10 +101,14 @@ access-токеном, который живёт от минут до часов
     `resource=https://api.openai.com/v1`, scopes `openid profile email offline_access
     resource.invoke chatgpt.tokens.use.direct`. Первый вход — `client_id=dynamic_agent_client`
     с `agent_name_hint=Provider Gateway for Claude` и `ext_agent_host_id=urn:uuid:<v4>`; UUID
-    создаётся один раз на компьютер и лежит в `config.json`. Выданный `oaiapp_…` хранится
-    рядом с провайдером (не секрет) и идёт в повторные входы; ответ с другим `client_id`
-    отвергается. Без `chatgpt.tokens.use.direct` в выданных scopes вход считается
+    создаётся один раз на компьютер и лежит в `config.json`. Выданный `oaiapp_…` приходит в
+    возврате (`client_id`), хранится рядом с провайдером (не секрет) и идёт в повторные
+    входы; возврат с другим `client_id` отвергается. Обмен кода и refresh —
+    `POST auth.openai.com/api/accounts/oauth/token`, form, с выданным `client_id` и тем же
+    `resource`. Без `chatgpt.tokens.use.direct` в выданных scopes вход считается
     неудачным: «в ChatGPT не разрешено использовать план в этом приложении».
+    Источники: developers.openai.com/siwc/token-sharing-open-source (sign-in,
+    profiles-and-sessions, token-reference, errors-and-recovery).
   - Запросы: `POST https://api.openai.com/v1/responses`. Новый модуль
     `openai/responses.rs` переводит уже собранное тело chat completions в Responses
     (system → `instructions`, сообщения и вызовы инструментов → элементы `input`,
@@ -113,26 +124,38 @@ access-токеном, который живёт от минут до часов
     `subscription_sharing_invalid_user` (401) и отказ refresh — войти заново;
     `subscription_sharing_usage_unavailable` (503) — как перегрузка, 529.
 - **GitHub Copilot.**
-  - Вход: device flow GitHub (`github.com/login/device/code`, `login/oauth/access_token`)
-    с `client_id` OAuth App PGC, scope `read:user`. Затем `GET
-    api.github.com/copilot_internal/user`: `chat_enabled: false` — отказ входа «у аккаунта
-    нет Copilot»; `endpoints.api` — адрес провайдера, хранится в `config.json`. Токен GitHub
-    идёт в запросы как `Bearer` без обмена. Пришли с ним `expires_in` и `refresh_token`
-    (GitHub выдаёт так всем приложениям, зарегистрированным с 2027-01-05: 8 ч и одноразовый
-    refresh на 6 месяцев) — `Account` обновляет его, как остальные. Бессрочный токен —
-    частный случай того же `Account`, без refresh.
+  - Вход: device flow GitHub (`github.com/login/device/code`, `login/oauth/access_token`,
+    `Accept: application/json`) с `client_id` OAuth App PGC, scope `read:user`. `client_id`
+    — константа в коде (`COPILOT_CLIENT_ID`): владелец регистрирует OAuth App с включённым
+    device flow и вписывает его перед релизом; пустая — вход отказывает сразу, «в этой сборке
+    нет client_id GitHub», без запроса к GitHub. Поля в форме нет: свой OAuth App каждому
+    человеку не нужен. Затем `GET api.github.com/copilot_internal/user` (не документирован,
+    по клиенту OpenCode — официального партнёра GitHub): `chat_enabled: false` — отказ входа
+    «у аккаунта нет Copilot»; `endpoints.api` — адрес провайдера в форме. Токен GitHub идёт
+    в запросы как `Bearer` без обмена. Новые OAuth App с 2026-08-14 по умолчанию получают
+    истекающие токены (8 ч, refresh на 6 месяцев, одноразовый; без секрета, раз токен из
+    device flow) — `Account` обновляет их, как остальные. Бессрочный токен — частный случай
+    того же `Account`, без refresh. Источник: docs.github.com/en/apps/oauth-apps
+    (authorizing-oauth-apps, refreshing user access tokens).
   - Запросы: один провайдер, путь по модели. Модели `claude-*` — сквозной путь
     `<endpoints.api>/v1/messages` (`Authorization: Bearer` вместо `x-api-key`;
     `anthropic-beta` — только известные Copilot префиксы), остальные — OpenAI-путь
     `<endpoints.api>/chat/completions`. Заголовки: `X-GitHub-Api-Version`,
-    `Openai-Intent: conversation-edits`, `x-initiator: agent` после `tool_result`, иначе
-    `user`. `Copilot-Integration-Id` чужих клиентов не подставляем.
-  - Ошибки: `quota_exceeded`, `overage_limit_reached` и соседние (402) — `402 billing_error`;
-    `user_*_rate_limited` (429) — как есть; `model_not_supported` (400) — `403
-    permission_error` «модель не включена для аккаунта или организации».
+    `Openai-Intent: conversation-edits`. `x-initiator` не шлём: с 2026-06 Copilot считает
+    AI-кредиты по токенам, а не по запросам. `Copilot-Integration-Id` чужих клиентов не
+    подставляем.
+  - Ошибки: `quota_exceeded`, `overage_limit_reached` и соседние приходят 402 — это уже
+    `402 billing_error`; `user_*_rate_limited` (429) — как есть, с `retry-after`.
 - **OpenRouter.** Кнопка «Войти в OpenRouter» рядом с полем ключа: PKCE на
-  `openrouter.ai/auth?callback_url=http://127.0.0.1:<порт>/…`, обмен кода на ключ в
-  `POST /api/v1/auth/keys`. Ключ — обычный, дальше как с введённым.
+  `openrouter.ai/auth?callback_url=http://localhost:<порт>/callback` (OpenRouter документирует
+  `localhost` на любом порту; приложение слушает `127.0.0.1` и `[::1]`), `key_label`,
+  обмен кода на ключ — `POST /api/v1/auth/keys` с `{code, code_verifier,
+  code_challenge_method: "S256"}`. Ключ — обычный, дальше как с введённым. Отзыв — на
+  openrouter.ai в списке ключей. Источник: openrouter.ai/docs/guides/overview/auth/oauth.
+- **Kimi Code** — без OAuth: для сторонних программ Kimi даёт ключ из Kimi Code Console.
+  Шаблон «Kimi Code (подписка, ключ)»: Anthropic, `https://api.kimi.ai/coding` (для Китая —
+  `api.kimi.com`), модели `k3.1-pro`, `k3.1-pro[1m]`. User-Agent — тот, что прислал Claude
+  Code: подмена — нарушение правил Kimi. Источник: kimi.com/code/docs/en/third-party-tools/claude-code.
 
 ## Consequences
 - Подписка работает без ключа API, ключи по-прежнему только в Credential Manager.
