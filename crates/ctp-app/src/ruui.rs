@@ -48,8 +48,9 @@ const VMP_CHECK_OFF: &str = "async function ${1}(){return!0}";
 /// Без него VM-клиента нет, и образ VM (больше 1 ГБ) с Linux-версией Claude Code качать
 /// незачем.
 const FROM_MSIX: &str = r#"(process.windowsStore||process.execPath.split(/[\\/]/).some(e=>e.toLowerCase()==="windowsapps"))"#;
-/// `downloadVM`: скачивание образа VM только из MSIX.
-const VM_DOWNLOAD: &str = r#"(async function [A-Za-z0-9_$]+\([a-z],[a-z]\)\{return await [A-Za-z0-9_$]+\(\),[A-Za-z0-9_$]+\(\)\.status==="supported")(&&\([A-Za-z0-9_$]+\(\(0,)"#;
+/// `downloadVM`: скачивание образа VM только из MSIX. С 19.9903.1 у функции третий параметр
+/// `r={}` (`async function bJc(e,t,r={})`).
+const VM_DOWNLOAD: &str = r#"(async function [A-Za-z0-9_$]+\([a-z],[a-z](?:,[a-z]=\{\})?\)\{return await [A-Za-z0-9_$]+\(\),[A-Za-z0-9_$]+\(\)\.status==="supported")(&&\([A-Za-z0-9_$]+\(\(0,)"#;
 /// `prepareForVM`: подготовка Linux-версии Claude Code для VM только из MSIX.
 const VM_PREPARE: &str = r#"(async prepareForVM\([^)]*\)\{)"#;
 /// IPC `startVM`, который окно зовёт при старте Cowork-сессии: без VM-клиента он отвечает
@@ -118,16 +119,18 @@ const CEDAR_PATCHES: [(&str, &str, &str); 5] = [
 /// Пункты 1p в меню заголовка сессии Code (ADR-027): таблица действий над сессией запрещает
 /// «Закрепить» и «Переместить в раздел» только в заголовке, запрет снимается. Правки — в
 /// интерфейсе (`ion-dist.asar`) по всем его файлам: имена файлов меняются от версии к версии.
+/// С 19.9903.1 запрета в таблице нет: шаблон находит строку и без него, и правка ничего не
+/// меняет (строка должна найтись — иначе таблица другая и пунктов может не быть).
 const MENU_SET: &str = "1p session menu";
 const MENU_PATCHES: [(&str, &str, &str); 2] = [
     (
         "pin in header",
-        r#"(pin:\{when:[\w$]+=>[\w$]+\([\w$]+\)&&![\w$]+\.scheduledTaskId&&![\w$]+\.isTriggerSpawned),notIn:\["header"\]\}"#,
+        r#"(pin:\{when:[\w$]+=>[\w$]+\([\w$]+\)&&![\w$]+\.scheduledTaskId&&![\w$]+\.isTriggerSpawned)(?:,notIn:\["header"\])?\}"#,
         "${1}}",
     ),
     (
         "move to group in header",
-        r#"(moveToGroup:\{when:[\w$]+=>[\w$]+\([\w$]+\)&&![\w$]+\.sessionGroupingId),notIn:\["header"\]\}"#,
+        r#"(moveToGroup:\{when:[\w$]+=>[\w$]+\([\w$]+\)&&![\w$]+\.sessionGroupingId)(?:,notIn:\["header"\])?\}"#,
         "${1}}",
     ),
 ];
@@ -136,14 +139,29 @@ const MENU_PATCHES: [(&str, &str, &str); 2] = [
 /// плагинов (первый ключ) — «Плагины» в левом меню вместо «Персонализации» (та же страница,
 /// плюс вкладка плагинов) и его же вид страниц коннекторов; флаг экспорта (второй
 /// ключ) — «Экспорт» локальной сессии в zip. Вставка рядом с флагом, который в карте 3P включён.
-// shortcut: если Anthropic сама добавит флаг в карту 3P, ключ повторится и выиграет тот, что
-// дальше в карте; ловит `cedar_on_real_install` — тогда вставку убрать.
+/// Флаг, который карта уже знает, не вставляется: 19.9903.1 сам включил единый интерфейс плагинов.
 const FLAGS_SET: &str = "1p flags";
-const FLAGS_PATCHES: [(&str, &str, &str); 1] = [(
-    "plugins and export",
-    r#"574905726:\{rule:"always",value:!0\}"#,
-    r#"574905726:{rule:"always",value:!0},2406162393:{rule:"always",value:!0},1551835466:{rule:"always",value:!0}"#,
-)];
+const FLAGS_1P: [&str; 2] = ["2406162393", "1551835466"];
+const FLAGS_ANCHOR: &str = r#"574905726:\{rule:"always",value:!0\}"#;
+
+/// Набор флагов 1p для этих файлов: только ключи, которых в карте ещё нет; есть все — пусто.
+fn flags_patches(files: &[(String, Vec<u8>)]) -> Vec<Patch> {
+    let added: String = FLAGS_1P
+        .iter()
+        .filter(|key| {
+            let entry = format!("{key}:{{");
+            !files
+                .iter()
+                .any(|(_, data)| data.windows(entry.len()).any(|w| w == entry.as_bytes()))
+        })
+        .map(|key| format!(r#",{key}:{{rule:"always",value:!0}}"#))
+        .collect();
+    if added.is_empty() {
+        return Vec::new();
+    }
+    let with = format!(r#"574905726:{{rule:"always",value:!0}}{added}"#);
+    vec![("plugins and export", FLAGS_ANCHOR, with)]
+}
 
 /// Английские тексты интерфейса — вшитые `defaultMessage` (ключи `dynamic:<id>`):
 /// каталог для en-US не читается. Сюда добавляются закрытые тексты (`secret:<id>`).
@@ -393,8 +411,9 @@ pub fn menu_available(app_dir: &Path) -> Result<()> {
 
 /// Ложатся ли флаги 1p — «Плагины» и «Экспорт» (ADR-027) — на `app.asar` этой версии (без записи).
 pub fn flags_available(app_dir: &Path) -> Result<()> {
-    let app_asar = app_dir.join("resources").join("app.asar");
-    set_changes(&app_asar, FLAGS_SET, &patch_list(&FLAGS_PATCHES)).map(|_| ())
+    let mut files = main_files(&app_dir.join("resources").join("app.asar"))?;
+    let patches = flags_patches(&files);
+    apply_set(&mut files, FLAGS_SET, &patches)
 }
 
 /// Все правки `.vite/build` копии: host Cowork, «Инструкции»/«Память» и флаги 1p. Наборы
@@ -405,7 +424,7 @@ fn main_changes(app_asar: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     for (set, patches) in [
         ("host Cowork", host_cowork_patches()),
         (CEDAR_SET, cedar_patches()),
-        (FLAGS_SET, patch_list(&FLAGS_PATCHES)),
+        (FLAGS_SET, flags_patches(&original)),
     ] {
         if let Err(exc) = apply_set(&mut files, set, &patches) {
             tracing::warn!(set, error = %format!("{exc:#}"), "app.asar patch set not applied");
@@ -1799,6 +1818,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// Claude 19.9903.1: у `downloadVM` третий параметр `r={}`.
+    #[test]
+    fn host_cowork_patch_takes_the_download_with_a_third_parameter() {
+        let regex = Regex::new(VM_DOWNLOAD).unwrap();
+        for code in [
+            &br#"async function rQ(e,t){return await fz(),pz().status==="supported"&&(mo((0,n.join)(iQ(),FSr),lF.sha)"#[..],
+            br#"async function bJc(e,t,r={}){return await NW(),FW().status==="supported"&&(ba((0,n.join)(EZ(),P9t),tU.sha)"#,
+        ] {
+            let text = String::from_utf8_lossy(code);
+            assert_eq!(regex.find_iter(code).count(), 1, "{text}");
+        }
+    }
+
+    /// Claude 19.9903.1: в таблице действий у `pin` и `moveToGroup` запрета для заголовка нет.
+    #[test]
+    fn a_table_without_the_header_ban_passes_unchanged() {
+        let dir = temp_dir("menu-19");
+        let src = dir.join("src.asar");
+        let code = MENU_CODE
+            .replace(r#"isTriggerSpawned,notIn:["header"]}"#, "isTriggerSpawned}")
+            .replace(
+                r#"sessionGroupingId,notIn:["header"]}"#,
+                "sessionGroupingId}",
+            );
+        write_asar(&src, &[("assets/v1/b.js".into(), code.clone().into())]);
+        let files = menu_changes(&src, &[]).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(String::from_utf8_lossy(&files[0].1), code);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn host_cowork_patch_refuses_unknown_bundle() {
         let dir = temp_dir("cowork-missing");
@@ -1886,6 +1936,27 @@ pub(crate) mod tests {
         );
         assert!(main_changes(&src).unwrap().is_empty());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Claude 19.9903.1 сам включил в карте 3P единый интерфейс плагинов: второй такой же ключ
+    /// не вставляется, а флаг экспорта — да. Есть оба — набор ничего не меняет.
+    #[test]
+    fn a_flag_the_3p_map_already_has_is_not_added_twice() {
+        let plugins = r#"2406162393:{rule:"always",value:!0},"#;
+        let with_plugins = FLAGS_CODE.replace("582263823:", &format!("{plugins}582263823:"));
+        let mut files = vec![(".vite/build/a.js".to_string(), with_plugins.into_bytes())];
+        let patches = flags_patches(&files);
+        apply_set(&mut files, FLAGS_SET, &patches).unwrap();
+        let main = String::from_utf8_lossy(&files[0].1).into_owned();
+        assert_eq!(main.matches("2406162393:{").count(), 1, "{main}");
+        assert!(
+            main.contains(
+                r#"574905726:{rule:"always",value:!0},1551835466:{rule:"always",value:!0},"#
+            ),
+            "{main}"
+        );
+        // Теперь в карте оба: правок нет.
+        assert!(flags_patches(&files).is_empty());
     }
 
     #[test]
@@ -2572,14 +2643,21 @@ pub(crate) mod tests {
         host_cowork_available(&app).unwrap();
         menu_available(&app).unwrap();
         flags_available(&app).unwrap();
-        // Флаг уже в карте 3P — вставка дала бы второй такой же ключ (см. FLAGS_PATCHES).
-        let main = main_files(&app.join("resources").join("app.asar")).unwrap();
-        for key in [&b"2406162393:"[..], b"1551835466:"] {
-            assert!(
-                !main
-                    .iter()
-                    .any(|(_, data)| data.windows(key.len()).any(|w| w == key))
-            );
+        // Каждый флаг 1p после правки — в карте ровно один раз (`flags_patches`).
+        let mut main = main_files(&app.join("resources").join("app.asar")).unwrap();
+        let patches = flags_patches(&main);
+        apply_set(&mut main, FLAGS_SET, &patches).unwrap();
+        for key in FLAGS_1P {
+            let entry = format!("{key}:{{");
+            let count: usize = main
+                .iter()
+                .map(|(_, data)| {
+                    data.windows(entry.len())
+                        .filter(|w| *w == entry.as_bytes())
+                        .count()
+                })
+                .sum();
+            assert_eq!(count, 1, "{key}");
         }
         let ion = app.join("resources").join("ion-dist.asar");
         let (path, data) = english_texts(&ion, &[]).unwrap();
@@ -2588,6 +2666,44 @@ pub(crate) mod tests {
             "{} правок app.asar, тексты en — {path}",
             CEDAR_PATCHES.len()
         );
+    }
+
+    /// Новая версия Claude, и набор правок не лёг: сколько раз находится каждый шаблон по
+    /// отдельности (нужно ровно 1). С `CTP_RU_DUMP=<папка>` выгружает `.vite/build/*.js` и файлы
+    /// интерфейса с таблицей действий сессии — искать новое место правки.
+    /// `CTP_RU_APP=<…\app-x> cargo test -p ctp-app patch_counts_on_real -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn patch_counts_on_real_install() {
+        let app = PathBuf::from(std::env::var_os("CTP_RU_APP").expect("CTP_RU_APP"));
+        let resources = app.join("resources");
+        let count = |files: &[(String, Vec<u8>)], pattern: &str| -> usize {
+            let regex = Regex::new(pattern).unwrap();
+            files.iter().map(|(_, d)| regex.find_iter(d).count()).sum()
+        };
+        let main = main_files(&resources.join("app.asar")).unwrap();
+        for (set, patches) in [
+            ("host Cowork", host_cowork_patches()),
+            (CEDAR_SET, cedar_patches()),
+            (FLAGS_SET, flags_patches(&main)),
+        ] {
+            for (what, pattern, _) in patches {
+                println!("{set} / {what}: {}", count(&main, pattern));
+            }
+        }
+        let anchor = Regex::new("moveToGroup").unwrap();
+        let ion = ion_files(&resources.join("ion-dist.asar"), &[], &[anchor]).unwrap();
+        for (what, pattern, _) in patch_list(&MENU_PATCHES) {
+            println!("{MENU_SET} / {what}: {}", count(&ion, pattern));
+        }
+        if let Some(dump) = std::env::var_os("CTP_RU_DUMP").map(PathBuf::from) {
+            for (path, data) in main.iter().chain(&ion) {
+                let to = dump.join(path.replace('/', "_"));
+                fs::create_dir_all(&dump).unwrap();
+                fs::write(to, data).unwrap();
+            }
+            println!("{} файлов — в {}", main.len() + ion.len(), dump.display());
+        }
     }
 
     /// Ручная проверка на установленном Claude (оригинал только читается):
