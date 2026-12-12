@@ -72,6 +72,30 @@ impl Failure {
         }
     }
 
+    /// Без токена входа: он не в конфиге, `response` его не знает и вырезать не сможет.
+    pub(crate) fn without(self, secret: &str) -> Self {
+        match self {
+            Self::Network(text) => Self::Network(error::without_secret(&text, secret)),
+            Self::Body(text) => Self::Body(error::without_secret(&text, secret)),
+            Self::Status {
+                status,
+                text,
+                retry_after,
+                raw,
+            } => Self::Status {
+                status,
+                text: error::without_secret(&text, secret),
+                retry_after,
+                raw: raw.map(|raw| {
+                    Box::new(Raw {
+                        payload: error::without_secret_bytes(&raw.payload, secret).into(),
+                        ..*raw
+                    })
+                }),
+            },
+        }
+    }
+
     /// Ответ клиенту, когда запасной нет или не помогла и она: отказ основной целиком,
     /// как без запасной.
     pub(crate) fn response(self, provider: &Provider) -> Response {
@@ -84,19 +108,47 @@ impl Failure {
                 retry_after,
                 raw,
             } => {
-                if let Some(raw) = raw {
+                // Вход отозван: совет войти в PGC, а не `/login` Claude Code (ADR-035).
+                let signed_out = provider.account_kind.is_some() && status == 401;
+                if let Some(raw) = raw.filter(|_| !signed_out) {
                     let mut response = bytes_response(raw.status, &raw.content_type, raw.payload);
                     response.headers_mut().extend(raw.headers);
                     return response;
                 }
-                let mut response = error::upstream_error(status, &text, &provider.api_key);
+                let (code, kind, mut message) = error::classify(status, &text, &provider.api_key);
+                if signed_out {
+                    message.push_str(SIGN_IN_AGAIN);
+                }
+                let mut response = error::anthropic_error(code, kind, message);
                 if let Some(value) = retry_after
                     && let Ok(value) = HeaderValue::from_str(&value)
                 {
                     response.headers_mut().insert("retry-after", value);
+                } else if code == 429 && error::no_retry(&text) {
+                    // Окно подписки без времени сброса: повтор через секунды не пройдёт.
+                    response
+                        .headers_mut()
+                        .insert("x-should-retry", HeaderValue::from_static("false"));
                 }
                 response
             }
+        }
+    }
+}
+
+pub(crate) const SIGN_IN_AGAIN: &str =
+    ". Sign in again in Provider Gateway for Claude: open the provider and press Sign in";
+
+impl From<crate::account::Refused> for Failure {
+    fn from(refused: crate::account::Refused) -> Self {
+        match refused {
+            crate::account::Refused::SignIn(text) => Self::Status {
+                status: 401,
+                text,
+                retry_after: None,
+                raw: None,
+            },
+            crate::account::Refused::Network(text) => Self::Network(text),
         }
     }
 }

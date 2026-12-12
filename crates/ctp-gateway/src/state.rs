@@ -1,7 +1,10 @@
+use crate::account::{Account, AccountKind};
+use crate::upstream::Failure;
 use ctp_core::alias::strip_1m;
 use ctp_core::config::{ProviderConfig, ProvidersFile};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +32,16 @@ pub struct Provider {
     pub default_effort: Option<&'static str>,
     /// Заголовок для ID разговора (см. `ProviderConfig::session_header`).
     pub session_header: Option<String>,
+    /// Вход через аккаунт (ADR-035): вид — из конфига, сам вход приложение подключает после.
+    pub account_kind: Option<AccountKind>,
+    pub account: Option<Arc<Account>>,
 }
+
+/// Заголовки Copilot, которые просит его API (по клиенту OpenCode, партнёра GitHub).
+const COPILOT_HEADERS: [(&str, &str); 2] = [
+    ("X-GitHub-Api-Version", "2026-08-01"),
+    ("Openai-Intent", "conversation-edits"),
+];
 
 /// Провайдер на домене `domain` или его поддомене (свои умолчания по адресу, ADR-030).
 pub(crate) fn on_host(base_url: &str, domain: &str) -> bool {
@@ -67,7 +79,23 @@ fn headers_for(cfg: &ProviderConfig) -> BTreeMap<String, String> {
             );
         }
     }
+    if account_kind(cfg) == Some(AccountKind::Copilot) {
+        for (name, value) in COPILOT_HEADERS {
+            if !cfg.headers.keys().any(|key| key.eq_ignore_ascii_case(name)) {
+                headers.insert(name.into(), value.into());
+            }
+        }
+    }
     headers
+}
+
+fn account_kind(cfg: &ProviderConfig) -> Option<AccountKind> {
+    let value = cfg.account.as_deref()?.trim();
+    let kind = AccountKind::parse(value);
+    if kind.is_none() && !value.is_empty() {
+        tracing::warn!(provider = %cfg.id, value, "unknown account kind skipped");
+    }
+    kind
 }
 
 /// Заголовок ID разговора: из конфига, для OpenCode (`opencode.ai`) — `x-opencode-session`
@@ -198,6 +226,11 @@ impl Provider {
             return url.clone();
         }
         format!("{}/chat/completions", self.openai_root())
+    }
+
+    /// URL Responses API (ChatGPT по подписке, ADR-035).
+    pub fn responses_url(&self) -> String {
+        format!("{}/responses", self.openai_root())
     }
 
     /// URL списка моделей: OpenAI `…/models` рядом с `chat/completions`,
@@ -385,7 +418,11 @@ impl Provider {
             base_url: cfg.base_url.clone(),
             api_key: cfg.api_key().to_string(),
             headers: headers_for(cfg),
-            chat_completions_url: cfg.chat_completions_url.clone(),
+            // У Copilot chat completions лежит в корне адреса, без `/v1`.
+            chat_completions_url: cfg.chat_completions_url.clone().or_else(|| {
+                (account_kind(cfg) == Some(AccountKind::Copilot))
+                    .then(|| format!("{}/chat/completions", cfg.base_url.trim_end_matches('/')))
+            }),
             max_tokens_field: cfg.max_tokens_field.clone(),
             extra_body: cfg.extra_body.clone().unwrap_or_default(),
             model_body: cfg
@@ -400,7 +437,50 @@ impl Provider {
             max_effort: effort_level(cfg.max_effort.as_deref(), &cfg.id, "max_effort"),
             default_effort: effort_level(cfg.default_effort.as_deref(), &cfg.id, "default_effort"),
             session_header: session_header_for(cfg),
+            account_kind: account_kind(cfg),
+            account: None,
         })
+    }
+
+    /// Протокол для модели. У Copilot модели Claude — Anthropic Messages, остальные —
+    /// chat completions (ADR-035).
+    pub fn kind_for(&self, model: &str) -> ProviderKind {
+        if self.account_kind == Some(AccountKind::Copilot)
+            && model.trim().to_ascii_lowercase().starts_with("claude")
+        {
+            ProviderKind::Anthropic
+        } else {
+            self.kind
+        }
+    }
+
+    /// ChatGPT по подписке отвечает только Responses API.
+    pub fn uses_responses(&self) -> bool {
+        self.account_kind == Some(AccountKind::ChatGpt)
+    }
+
+    /// Провайдер с действующим токеном входа на месте ключа; без входа — как есть.
+    pub(crate) async fn signed(&self) -> Result<std::borrow::Cow<'_, Self>, Failure> {
+        if self.account_kind.is_none() {
+            return Ok(std::borrow::Cow::Borrowed(self));
+        }
+        let Some(account) = &self.account else {
+            return Err(Failure::Status {
+                status: 401,
+                text: "not signed in to the provider".into(),
+                retry_after: None,
+                raw: None,
+            });
+        };
+        let token = account.bearer().await.map_err(Failure::from)?;
+        Ok(std::borrow::Cow::Owned(self.with_token(token)))
+    }
+
+    pub(crate) fn with_token(&self, token: String) -> Self {
+        Self {
+            api_key: token,
+            ..self.clone()
+        }
     }
 }
 
@@ -489,6 +569,7 @@ mod tests {
             max_effort: None,
             default_effort: None,
             session_header: None,
+            account: None,
         }
     }
 
@@ -682,6 +763,8 @@ mod tests {
             max_effort: None,
             default_effort: None,
             session_header: None,
+            account_kind: None,
+            account: None,
         };
         assert_eq!(p.chat_url(), "https://host/v1/chat/completions");
         assert_eq!(

@@ -985,6 +985,8 @@ mod tests {
             max_effort: None,
             default_effort: None,
             session_header: None,
+            account_kind: None,
+            account: None,
         }
     }
 

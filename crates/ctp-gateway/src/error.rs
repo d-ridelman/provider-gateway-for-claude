@@ -95,6 +95,12 @@ fn quota_exhausted(text: &str) -> bool {
     .any(|phrase| text.contains(phrase))
 }
 
+/// Исчерпано окно подписки, а время сброса провайдер не назвал (ADR-035): `x-should-retry:
+/// false`, а не 402 — платить не за что, окно сбросится само.
+pub fn no_retry(text: &str) -> bool {
+    text.contains("subscription_sharing_usage_limit_exceeded")
+}
+
 /// Тип ошибки Anthropic по статусу: по нему Claude Code решает, повторять ли запрос
 /// (лимит, перегрузка) и что показать.
 fn error_kind(status: u16) -> &'static str {

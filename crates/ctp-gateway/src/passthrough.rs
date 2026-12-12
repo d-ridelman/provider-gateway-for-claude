@@ -148,6 +148,36 @@ pub async fn count_tokens(
     Ok(bytes_response(status.as_u16(), &content_type, payload))
 }
 
+/// Беты, которые принимает Anthropic-путь Copilot (по LiteLLM и OpenCode); остальные беты
+/// Claude Code он отвергает.
+const COPILOT_BETAS: [&str; 7] = [
+    "interleaved-thinking",
+    "context-management",
+    "advanced-tool-use",
+    "per-turn-control",
+    "thinking-display-updates",
+    "extended-cache-ttl",
+    "mid-conversation-output-config",
+];
+
+fn copilot_betas(headers: &mut HeaderMap) {
+    let kept: Vec<String> = headers
+        .get_all("anthropic-beta")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|beta| COPILOT_BETAS.iter().any(|known| beta.starts_with(known)))
+        .map(str::to_string)
+        .collect();
+    headers.remove("anthropic-beta");
+    if let Ok(value) = HeaderValue::from_str(&kept.join(","))
+        && !kept.is_empty()
+    {
+        headers.insert("anthropic-beta", value);
+    }
+}
+
 /// Заголовки запроса к провайдеру. Свои заголовки провайдера (`headers` в его настройках)
 /// заменяют присланные Claude: так можно подменить `anthropic-beta`, который провайдер
 /// отвергает, а пустое значение убирает заголовок совсем. Неверный — пропускается.
@@ -163,7 +193,12 @@ fn upstream_headers(
         .cloned()
         .unwrap_or(HeaderValue::from_static(ANTHROPIC_VERSION));
     headers.insert("anthropic-version", version);
-    if !provider.api_key.is_empty()
+    // Токен входа через аккаунт — Bearer, ключ — `x-api-key` (ADR-035).
+    if provider.account_kind.is_some() {
+        if let Ok(value) = HeaderValue::from_str(&format!("Bearer {}", provider.api_key)) {
+            headers.insert(reqwest::header::AUTHORIZATION, value);
+        }
+    } else if !provider.api_key.is_empty()
         && let Ok(value) = HeaderValue::from_str(&provider.api_key)
     {
         headers.insert("x-api-key", value);
@@ -177,6 +212,9 @@ fn upstream_headers(
         if let Some(value) = incoming.get(name) {
             headers.insert(name, value.clone());
         }
+    }
+    if provider.account_kind == Some(crate::account::AccountKind::Copilot) {
+        copilot_betas(&mut headers);
     }
     // Anthropic отвечает «credit balance is too low» ключу API, чей user-agent — интерактивный
     // Claude Code (`cli`, `claude-desktop-3p` у вкладки Code, без метки); `sdk-*` пропускает.

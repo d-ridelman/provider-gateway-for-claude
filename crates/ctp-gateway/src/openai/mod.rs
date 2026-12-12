@@ -16,6 +16,7 @@ use tracing::{info, warn};
 pub mod adapt;
 pub mod request;
 pub mod response;
+pub mod responses;
 pub mod stream;
 
 /// Запрос к провайдеру. Один повтор, если он ругается на слишком большой max_tokens.
@@ -29,7 +30,12 @@ async fn send(
     payload: &mut Value,
 ) -> Result<reqwest::Response, Failure> {
     let started = Instant::now();
-    let url = provider.chat_url();
+    // ChatGPT по подписке: тот же запрос, переведённый в Responses перед отправкой (ADR-035).
+    let url = if provider.uses_responses() {
+        provider.responses_url()
+    } else {
+        provider.chat_url()
+    };
     let key = format!("{}/{}", provider.id, upstream_model);
     let known = state.profiles.steps(&key);
     for step in &known {
@@ -52,12 +58,12 @@ async fn send(
     // Картинки убраны из-за 413: это размер тела, а не модель, — такое не запоминается.
     let mut too_large = false;
     'send: loop {
-        let request = state
-            .clients
-            .stream
-            .post(&url)
-            .headers(headers.clone())
-            .json(&*payload);
+        let request = state.clients.stream.post(&url).headers(headers.clone());
+        let request = if provider.uses_responses() {
+            request.json(&responses::request(payload))
+        } else {
+            request.json(&*payload)
+        };
         let response = match request.send().await {
             Ok(response) => response,
             Err(exc) => {
@@ -262,23 +268,29 @@ pub(crate) async fn messages(
 
     let status = upstream.status();
     if !stream {
-        let text = match upstream.text().await {
-            Ok(text) => text,
-            Err(exc) => return Err(Failure::Body(exc.to_string())),
+        // Responses отвечает только потоком: собираем его целиком.
+        let value = if provider.uses_responses() {
+            responses::collect(upstream).await?
+        } else {
+            let text = match upstream.text().await {
+                Ok(text) => text,
+                Err(exc) => return Err(Failure::Body(exc.to_string())),
+            };
+            let value: Value = match serde_json::from_str(&text) {
+                Ok(value) => value,
+                Err(_) => return Err(Failure::Body("provider returned non-JSON".into())),
+            };
+            if value.get("error").is_some() {
+                // Ошибка в теле ответа 200 (OpenRouter): статус — из её кода, а не 200 → 502.
+                return Err(Failure::Status {
+                    status: error::body_status(&value, status.as_u16()),
+                    text,
+                    retry_after: None,
+                    raw: None,
+                });
+            }
+            value
         };
-        let value: Value = match serde_json::from_str(&text) {
-            Ok(value) => value,
-            Err(_) => return Err(Failure::Body("provider returned non-JSON".into())),
-        };
-        if value.get("error").is_some() {
-            // Ошибка в теле ответа 200 (OpenRouter): статус — из её кода, а не 200 → 502.
-            return Err(Failure::Status {
-                status: error::body_status(&value, status.as_u16()),
-                text,
-                retry_after: None,
-                raw: None,
-            });
-        }
         let mut message = match response::translate(&value, client_model, input_tokens) {
             Ok(message) => message,
             Err(exc) => return Err(Failure::Body(exc.to_string())),
@@ -298,7 +310,10 @@ pub(crate) async fn messages(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    let is_sse = content_type.is_empty() || content_type.contains("text/event-stream");
+    // Responses (ChatGPT по подписке) отвечает только потоком, каким бы ни был заголовок.
+    let is_sse = content_type.is_empty()
+        || content_type.contains("text/event-stream")
+        || provider.uses_responses();
 
     if !is_sse {
         // Провайдер проигнорировал stream и вернул обычный JSON.
@@ -335,6 +350,8 @@ pub(crate) async fn messages(
     let mut translator = stream::StreamTranslator::new(client_model, input_tokens)
         .with_secret(provider.api_key.clone())
         .with_names(names);
+    let mut responses = provider.uses_responses().then(responses::Chunks::default);
+    let translator_secret = provider.api_key.clone();
     let start = translator.start();
     let log = RequestLog::new(started, provider.id.clone(), "openai stream");
     let events = async_stream::stream! {
@@ -380,8 +397,24 @@ pub(crate) async fn messages(
                     break;
                 }
             };
-            for value in translator.on_chunk(&chunk) {
-                yield Ok::<Bytes, Infallible>(sse::frame(&value));
+            let chunks = match responses.as_mut() {
+                None => vec![chunk],
+                Some(responses) => match responses.on_event(&chunk) {
+                    Ok(chunks) => chunks,
+                    Err((status, text)) => {
+                        let (_, kind, message) = error::classify(status, &text, &translator_secret);
+                        yield Ok::<Bytes, Infallible>(sse::frame(
+                            &stream::StreamTranslator::error_event_of(kind, &message)
+                        ));
+                        translator.abort();
+                        break;
+                    }
+                },
+            };
+            for chunk in &chunks {
+                for value in translator.on_chunk(chunk) {
+                    yield Ok::<Bytes, Infallible>(sse::frame(&value));
+                }
             }
             if translator.is_done() {
                 break;

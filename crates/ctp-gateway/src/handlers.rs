@@ -167,7 +167,7 @@ pub async fn messages(
         .unwrap_or("-")
         .to_string();
     let level = provider.reasoning_effort(&body);
-    let sent = match provider.kind {
+    let sent = match provider.kind_for(&upstream_model) {
         // extra_body провайдера главнее уровня из запроса (так и уходит в request::build).
         ProviderKind::OpenAi => provider
             .extra_body
@@ -254,8 +254,8 @@ pub async fn messages(
     }
 }
 
-/// Один заход к провайдеру. Тело — исходное клиентское: модель и уровень рассуждения —
-/// параметры попытки, поэтому запрос к запасной строится по её протоколу и потолку (ADR-023).
+/// Один заход к провайдеру. Провайдеру со входом через аккаунт — его токен; на 401 — один
+/// refresh и один повтор (ADR-035). Токен из текста отказа вырезается здесь: в конфиге его нет.
 #[allow(clippy::too_many_arguments)]
 async fn attempt(
     state: &AppState,
@@ -269,7 +269,66 @@ async fn attempt(
     uri: &Uri,
     incoming: &HeaderMap,
 ) -> Result<Response, Failure> {
+    let signed = provider.signed().await?;
+    let first = attempt_once(
+        state,
+        &signed,
+        route,
+        client_model,
+        body,
+        stream,
+        started,
+        session,
+        uri,
+        incoming,
+    )
+    .await;
+    let Some(account) = provider.account.as_ref() else {
+        return first;
+    };
+    let used = signed.api_key.clone();
+    if !matches!(first, Err(Failure::Status { status: 401, .. })) {
+        return first.map_err(|failure| failure.without(&used));
+    }
+    info!(provider = %provider.id, "the provider rejected the sign-in token, refreshing once");
+    let token = account
+        .renew(&used)
+        .await
+        .map_err(|refused| Failure::from(refused).without(&used))?;
+    let again = provider.with_token(token);
+    attempt_once(
+        state,
+        &again,
+        route,
+        client_model,
+        body,
+        stream,
+        started,
+        session,
+        uri,
+        incoming,
+    )
+    .await
+    .map_err(|failure| failure.without(&again.api_key).without(&used))
+}
+
+/// Тело — исходное клиентское: модель и уровень рассуждения — параметры попытки, поэтому
+/// запрос к запасной строится по её протоколу и потолку (ADR-023).
+#[allow(clippy::too_many_arguments)]
+async fn attempt_once(
+    state: &AppState,
+    provider: &Provider,
+    route: &Route,
+    client_model: &str,
+    body: &Value,
+    stream: bool,
+    started: Instant,
+    session: Option<&str>,
+    uri: &Uri,
+    incoming: &HeaderMap,
+) -> Result<Response, Failure> {
     let provider = &*provider.for_model(&route.model);
+    let kind = provider.kind_for(&route.model);
     let mut body = body.clone();
     body["model"] = json!(route.model);
     // Локальная Ollama обрежет то, что не влезло в окно, и ответит 200: такой запрос не
@@ -305,7 +364,7 @@ async fn attempt(
             });
         }
     }
-    if provider.kind == ProviderKind::Anthropic
+    if kind == ProviderKind::Anthropic
         && let Some(level) = provider.reasoning_effort(&body)
     {
         if !body.get("output_config").is_some_and(Value::is_object) {
@@ -313,7 +372,7 @@ async fn attempt(
         }
         body["output_config"]["effort"] = json!(level);
     }
-    match provider.kind {
+    match kind {
         ProviderKind::Anthropic => {
             // Поля модели — выбор человека: сквозной путь вливает их как есть (ADR-029).
             if let Some(fields) = provider

@@ -776,7 +776,7 @@ async fn chat_check_goes_to_provider_not_local_probe() {
         "models": {"claude-p-00000000": "gpt-5.2"}
     }]}))
     .unwrap();
-    let reply = ctp_gateway::probe::chat_check(file, "claude-p-00000000")
+    let reply = ctp_gateway::probe::chat_check(file, "claude-p-00000000", None)
         .await
         .unwrap();
     assert_eq!(reply, "OK");
@@ -798,7 +798,7 @@ async fn chat_check_returns_provider_error() {
         "models": {"claude-p-00000000": "gpt-x"}
     }]}))
     .unwrap();
-    let error = ctp_gateway::probe::chat_check(file, "claude-p-00000000")
+    let error = ctp_gateway::probe::chat_check(file, "claude-p-00000000", None)
         .await
         .unwrap_err();
     assert_eq!(error, "HTTP 404: model gpt-x does not exist");
@@ -887,7 +887,7 @@ async fn openai_error_path_never_leaks_part_of_an_odd_key() {
         "models": {"claude-p-00000000": "gpt-5.2"}
     }]}))
     .unwrap();
-    let error = ctp_gateway::probe::chat_check(file, "claude-p-00000000")
+    let error = ctp_gateway::probe::chat_check(file, "claude-p-00000000", None)
         .await
         .unwrap_err();
     assert!(error.starts_with("HTTP 401"), "{error}");
@@ -927,7 +927,7 @@ async fn chat_check_scrubs_echoed_key_of_any_shape() {
         "models": {"claude-a-00000000": "claude-sonnet-4-5"}
     }]}))
     .unwrap();
-    let error = ctp_gateway::probe::chat_check(file, "claude-a-00000000")
+    let error = ctp_gateway::probe::chat_check(file, "claude-a-00000000", None)
         .await
         .unwrap_err();
     assert!(error.starts_with("HTTP 401"), "{error}");
@@ -3481,4 +3481,384 @@ async fn request_fields_reach_only_their_model_on_both_paths() {
     let passed: Value = serde_json::from_slice(&posts(&anthropic).await[0].body).unwrap();
     assert_eq!(passed["provider"], json!({"sort": "price"}));
     assert_eq!(passed["model"], "m");
+}
+
+// ----- Вход через аккаунт (ADR-035) -----
+
+use ctp_gateway::account::{Account, AccountKind, Secret};
+use std::sync::Arc;
+
+/// Провайдер со входом через аккаунт на заглушке: токен даёт `/token` того же сервера.
+fn account_state(
+    base_url: &str,
+    account: &str,
+    models: Value,
+    secret: Secret,
+    token_url: &str,
+) -> AppState {
+    let config = json!({"providers": [{
+        "id": "p", "name": "P", "type": "openai", "base_url": base_url,
+        "account": account, "models": models
+    }]});
+    let file: ProvidersFile = serde_json::from_value(config).unwrap();
+    let mut router = ModelRouter::new(file).unwrap();
+    let kind = AccountKind::parse(account).unwrap();
+    router.providers[0].account = Some(Arc::new(
+        Account::new(kind, secret, Box::new(|_| Ok(()))).with_token_url(token_url),
+    ));
+    AppState::new(router, "local-token".into(), false, "user:inference".into()).unwrap()
+}
+
+fn refresh_secret() -> Secret {
+    Secret {
+        refresh: Some("rt-test-1".into()),
+        client: Some("client-1".into()),
+        token: None,
+    }
+}
+
+/// `/token` отдаёт по очереди эти access-токены.
+async fn tokens_in_turn(server: &MockServer, tokens: &[&str]) {
+    for (n, token) in tokens.iter().enumerate() {
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"access_token": token, "expires_in": 3600})),
+            )
+            .up_to_n_times(1)
+            .with_priority(u8::try_from(n + 1).unwrap())
+            .mount(server)
+            .await;
+    }
+}
+
+fn account_chat_ok() -> Value {
+    json!({"id": "c", "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+           "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1}})
+}
+
+fn ask_account(stream: bool) -> Request<Body> {
+    post_messages(json!({
+        "model": "claude-p-00000000", "max_tokens": 512, "stream": stream,
+        "system": "You are Claude.",
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+}
+
+#[tokio::test]
+async fn a_rejected_sign_in_token_is_refreshed_once_and_the_request_repeated() {
+    let server = MockServer::start().await;
+    tokens_in_turn(&server, &["at-first", "at-second"]).await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(header("authorization", "Bearer at-first"))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(json!({"error": {"message": "expired"}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(header("authorization", "Bearer at-second"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(account_chat_ok()))
+        .mount(&server)
+        .await;
+    let state = account_state(
+        &server.uri(),
+        "copilot",
+        json!({"claude-p-00000000": "gpt-5.5"}),
+        refresh_secret(),
+        &format!("{}/token", server.uri()),
+    );
+    let response = app(state).oneshot(ask_account(false)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["content"][0]["text"], "ok");
+    let refreshes = posts(&server)
+        .await
+        .iter()
+        .filter(|r| r.url.path() == "/token")
+        .count();
+    assert_eq!(refreshes, 2);
+}
+
+#[tokio::test]
+async fn a_second_401_reaches_claude_with_the_sign_in_hint_and_without_the_token() {
+    let server = MockServer::start().await;
+    tokens_in_turn(&server, &["at-secret-1", "at-secret-2"]).await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": {
+            "message": "token at-secret-1 / at-secret-2 is not valid"}})))
+        .mount(&server)
+        .await;
+    let state = account_state(
+        &server.uri(),
+        "copilot",
+        json!({"claude-p-00000000": "gpt-5.5"}),
+        refresh_secret(),
+        &format!("{}/token", server.uri()),
+    );
+    let response = app(state).oneshot(ask_account(false)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["type"], "authentication_error");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Sign in again"), "{message}");
+    assert!(!message.contains("at-secret"), "{message}");
+    let provider_calls = posts(&server)
+        .await
+        .iter()
+        .filter(|r| r.url.path() != "/token")
+        .count();
+    assert_eq!(provider_calls, 2, "one try and one repeat");
+}
+
+#[tokio::test]
+async fn a_refused_refresh_never_reaches_the_provider() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_grant"})))
+        .mount(&server)
+        .await;
+    let state = account_state(
+        &format!("{}/v1", server.uri()),
+        "chatgpt",
+        json!({"claude-p-00000000": "gpt-6.2-sol"}),
+        refresh_secret(),
+        &format!("{}/token", server.uri()),
+    );
+    let response = app(state).oneshot(ask_account(true)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let message = json_body(response).await["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        message.contains("invalid_grant") && message.contains("Sign in again"),
+        "{message}"
+    );
+    assert!(
+        posts(&server)
+            .await
+            .iter()
+            .all(|r| r.url.path() == "/token")
+    );
+}
+
+/// Поток Responses: текст, вызов инструмента, итог с usage.
+fn responses_sse() -> String {
+    let events = [
+        json!({"type": "response.created", "response": {}}),
+        json!({"type": "response.output_text.delta", "delta": "Hel"}),
+        json!({"type": "response.output_text.delta", "delta": "lo"}),
+        json!({"type": "response.output_item.added", "output_index": 1, "item": {
+            "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read", "arguments": ""}}),
+        json!({"type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": "{\"p\":1}"}),
+        json!({"type": "response.completed", "response": {"status": "completed",
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": "Hello"}]},
+                {"type": "function_call", "call_id": "call_1", "name": "read", "arguments": "{\"p\":1}"}
+            ],
+            "usage": {"input_tokens": 12, "output_tokens": 7}}}),
+    ];
+    events
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+async fn chatgpt(server: &MockServer, sse: String) -> AppState {
+    tokens_in_turn(server, &["at-chatgpt"]).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .and(header("authorization", "Bearer at-chatgpt"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .mount(server)
+        .await;
+    account_state(
+        &format!("{}/v1", server.uri()),
+        "chatgpt",
+        json!({"claude-p-00000000": "gpt-6.2-sol"}),
+        refresh_secret(),
+        &format!("{}/token", server.uri()),
+    )
+}
+
+fn ask_with_tool(stream: bool) -> Request<Body> {
+    post_messages(json!({
+        "model": "claude-p-00000000", "max_tokens": 512, "stream": stream, "temperature": 0.5,
+        "system": "You are Claude.",
+        "messages": [{"role": "user", "content": "read it"}],
+        "tools": [{"name": "read", "description": "Read", "input_schema": {"type": "object"}}]
+    }))
+}
+
+#[tokio::test]
+async fn chatgpt_gets_a_responses_request_and_its_stream_becomes_anthropic_events() {
+    let server = MockServer::start().await;
+    let state = chatgpt(&server, responses_sse()).await;
+    let response = app(state).oneshot(ask_with_tool(true)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = text_body(response).await;
+
+    let sent = posts(&server)
+        .await
+        .into_iter()
+        .find(|r| r.url.path() == "/v1/responses")
+        .unwrap();
+    let body: Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(body["instructions"], "You are Claude.");
+    assert_eq!(
+        body["input"][0]["content"][0],
+        json!({"type": "input_text", "text": "read it"})
+    );
+    assert_eq!(body["tools"][0]["name"], "read");
+    assert_eq!(
+        (body["stream"].clone(), body["store"].clone()),
+        (json!(true), json!(false))
+    );
+    for gone in [
+        "max_tokens",
+        "max_completion_tokens",
+        "temperature",
+        "messages",
+    ] {
+        assert!(body.get(gone).is_none(), "{gone}: {body}");
+    }
+
+    let order: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("event: "))
+        .filter(|kind| *kind != "ping")
+        .collect();
+    assert_eq!(order.first(), Some(&"message_start"), "{text}");
+    assert_eq!(order.last(), Some(&"message_stop"), "{text}");
+    assert!(text.contains("\"text\":\"Hel\""), "{text}");
+    assert!(
+        text.contains("\"type\":\"tool_use\"") && text.contains("\"name\":\"read\""),
+        "{text}"
+    );
+    assert!(text.contains("\"stop_reason\":\"tool_use\""), "{text}");
+    assert!(text.contains("\"output_tokens\":7"), "{text}");
+}
+
+#[tokio::test]
+async fn a_whole_answer_from_chatgpt_is_collected_from_its_stream() {
+    let server = MockServer::start().await;
+    let state = chatgpt(&server, responses_sse()).await;
+    let response = app(state).oneshot(ask_with_tool(false)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let message = json_body(response).await;
+    assert_eq!(message["content"][0]["text"], "Hello");
+    assert_eq!(message["content"][1]["type"], "tool_use");
+    assert_eq!(message["content"][1]["input"], json!({"p": 1}));
+    assert_eq!(message["stop_reason"], "tool_use");
+}
+
+#[tokio::test]
+async fn a_chatgpt_stream_without_completion_is_an_error_not_an_end() {
+    let server = MockServer::start().await;
+    let cut = json!({"type": "response.output_text.delta", "delta": "Hel"});
+    let state = chatgpt(&server, format!("event: x\ndata: {cut}\n\n")).await;
+    let text = text_body(app(state).oneshot(ask_account(true)).await.unwrap()).await;
+    assert!(text.contains("event: error"), "{text}");
+    assert!(!text.contains("\"stop_reason\":\"end_turn\""), "{text}");
+}
+
+#[tokio::test]
+async fn a_spent_chatgpt_plan_window_is_a_429_that_claude_does_not_repeat() {
+    let server = MockServer::start().await;
+    tokens_in_turn(&server, &["at-chatgpt"]).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(429).set_body_json(json!({"error": {
+            "code": "subscription_sharing_usage_limit_exceeded",
+            "message": "Plan limit reached"}})))
+        .mount(&server)
+        .await;
+    let state = account_state(
+        &format!("{}/v1", server.uri()),
+        "chatgpt",
+        json!({"claude-p-00000000": "gpt-6.2-sol"}),
+        refresh_secret(),
+        &format!("{}/token", server.uri()),
+    );
+    let response = app(state).oneshot(ask_account(true)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()["x-should-retry"], "false");
+    assert_eq!(
+        json_body(response).await["error"]["type"],
+        "rate_limit_error"
+    );
+}
+
+#[tokio::test]
+async fn copilot_sends_claude_to_messages_with_a_bearer_and_the_rest_to_chat_completions() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "m", "type": "message", "role": "assistant", "model": "claude-sonnet-5",
+            "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(account_chat_ok()))
+        .mount(&server)
+        .await;
+    let state = account_state(
+        &server.uri(),
+        "copilot",
+        json!({"claude-p-00000000": "claude-sonnet-5", "claude-p-00000001": "gpt-5.5"}),
+        Secret {
+            token: Some("gho_test_token".into()),
+            ..Default::default()
+        },
+        &format!("{}/token", server.uri()),
+    );
+    let mut claude = ask_account(false);
+    claude.headers_mut().insert(
+        "anthropic-beta",
+        "interleaved-thinking-2025-05-14,claude-code-20250219"
+            .parse()
+            .unwrap(),
+    );
+    let response = app(state.clone()).oneshot(claude).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let other = post_messages(json!({
+        "model": "claude-p-00000001", "max_tokens": 64,
+        "messages": [{"role": "user", "content": "hi"}]
+    }));
+    assert_eq!(
+        app(state).oneshot(other).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let sent = posts(&server).await;
+    let messages = sent
+        .iter()
+        .find(|r| r.url.path() == "/v1/messages")
+        .unwrap();
+    assert_eq!(messages.headers["authorization"], "Bearer gho_test_token");
+    assert!(messages.headers.get("x-api-key").is_none());
+    assert_eq!(
+        messages.headers["anthropic-beta"],
+        "interleaved-thinking-2025-05-14"
+    );
+    assert!(messages.headers.get("x-github-api-version").is_some());
+    let chat = sent
+        .iter()
+        .find(|r| r.url.path() == "/chat/completions")
+        .unwrap();
+    assert_eq!(chat.headers["authorization"], "Bearer gho_test_token");
+    assert_eq!(chat.headers["openai-intent"], "conversation-edits");
 }

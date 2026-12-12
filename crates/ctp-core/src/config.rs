@@ -63,6 +63,10 @@ pub struct ProviderConfig {
     /// Шлюз кладёт туда ID сессии Claude Code. Для `opencode.ai` подставляется сам.
     #[serde(default, alias = "sessionHeader")]
     pub session_header: Option<String>,
+    /// Вход через аккаунт вместо ключа (ADR-035): `chatgpt` | `copilot`. Токен шлюзу даёт
+    /// приложение, в конфиге его нет.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 fn deserialize_models<'de, D>(deserializer: D) -> Result<Vec<(String, String)>, D::Error>

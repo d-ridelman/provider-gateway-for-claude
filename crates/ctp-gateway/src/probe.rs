@@ -50,6 +50,13 @@ fn is_zen(base_url: &str) -> bool {
 }
 
 pub async fn list_models(provider: &Provider) -> Result<Listed, String> {
+    // Вход через аккаунт: токен на месте ключа, дальше — как с ключом (ADR-035).
+    let signed = provider.signed().await.map_err(|failure| match failure {
+        crate::upstream::Failure::Status { text, .. }
+        | crate::upstream::Failure::Network(text)
+        | crate::upstream::Failure::Body(text) => text,
+    })?;
+    let provider = &*signed;
     let client = crate::proxy::apply(reqwest::Client::builder())
         .user_agent(crate::state::USER_AGENT)
         .connect_timeout(LIST_TIMEOUT)
@@ -67,7 +74,9 @@ pub async fn list_models(provider: &Provider) -> Result<Listed, String> {
                 .get(&url)
                 .query(&[("limit", "1000")])
                 .header("anthropic-version", crate::passthrough::ANTHROPIC_VERSION);
-            if !provider.api_key.is_empty() {
+            if provider.account_kind.is_some() {
+                request = request.bearer_auth(&provider.api_key);
+            } else if !provider.api_key.is_empty() {
                 request = request.header("x-api-key", &provider.api_key);
             }
             if let Some((name, value)) = provider.session_pair(None) {
@@ -153,11 +162,15 @@ fn parse_model_ids(text: &str, skip_free: bool) -> Result<Listed, String> {
                 free += 1;
                 return false;
             }
-            true
+            // ChatGPT по подписке: в меню только `visibility == "list"` (ADR-035).
+            item.get("visibility")
+                .and_then(Value::as_str)
+                .is_none_or(|visibility| visibility == "list")
         })
         .filter_map(|item| {
             item.as_str()
                 .or_else(|| item.get("id").and_then(Value::as_str))
+                .or_else(|| item.get("slug").and_then(Value::as_str))
                 .or_else(|| item.get("name").and_then(Value::as_str))
         })
         .map(|id| id.trim().to_string())
@@ -176,14 +189,25 @@ fn parse_model_ids(text: &str, skip_free: bool) -> Result<Listed, String> {
 /// модель и перевод запроса разом. `model` — псевдоним из `file`.
 /// Форма запроса намеренно не похожа на probe Claude (`max_tokens: 1`, `.`),
 /// иначе шлюз ответит сам, не спрашивая провайдера.
-pub async fn chat_check(file: ProvidersFile, model: &str) -> Result<String, String> {
+/// `account` — вход провайдера со входом через аккаунт (ADR-035): тот же, что у шлюза, чтобы
+/// одноразовый refresh-токен не обновлялся двумя хозяевами.
+pub async fn chat_check(
+    file: ProvidersFile,
+    model: &str,
+    account: Option<std::sync::Arc<crate::account::Account>>,
+) -> Result<String, String> {
     let owned: Vec<String> = file
         .providers
         .iter()
         .map(|p| p.api_key().to_string())
         .collect();
     let keys: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let router = ModelRouter::new(file).map_err(|exc| exc.to_string())?;
+    let mut router = ModelRouter::new(file).map_err(|exc| exc.to_string())?;
+    for provider in &mut router.providers {
+        if provider.account_kind.is_some() {
+            provider.account = account.clone();
+        }
+    }
     let state = AppState::new(router, "probe".into(), false, String::new())
         .map_err(|exc| exc.to_string())?;
     let body = json!({
@@ -249,6 +273,10 @@ mod tests {
         let typed =
             r#"{"data":[{"id":"claude","type":"model"},{"id":"mistral-large","type":"base"}]}"#;
         assert_eq!(ids(typed).unwrap(), vec!["claude", "mistral-large"]);
+        // ChatGPT по подписке: `models[]`, ID в `slug`, скрытые — не в меню.
+        let chatgpt = r#"{"models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2","visibility":"list"},
+            {"slug":"internal","visibility":"hide"}]}"#;
+        assert_eq!(ids(chatgpt).unwrap(), vec!["gpt-6.2-sol"]);
     }
 
     #[test]
