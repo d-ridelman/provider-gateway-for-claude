@@ -50,7 +50,16 @@ const STUB = String.raw`
       ollama,
     ];
   };
-  let providers = scenario === "empty" ? [] : scenario === "docs" ? demo() : long ? [
+  // accounts: a signed-in ChatGPT first (its form opens), a Copilot without a sign-in second.
+  const accounts = () => {
+    const label = scenario === "accountslong" ? "a-person-with-a-very-long-address@an-organisation-with-a-long-domain.example.com" : "user@example.com";
+    return [
+      { ...mk("chatgpt", "ChatGPT", "https://api.openai.com/v1", ["gpt-6.2-sol", "gpt-6.1-sol"]), account: "chatgpt", accountLabel: label,
+        accountWarning: scenario === "accountslong" ? "Credential Manager: write failed" : null },
+      { ...mk("copilot", "GitHub Copilot", "https://api.individual.githubcopilot.com", ["claude-sonnet-5-5", "gpt-6.2"], false), account: "copilot" },
+    ];
+  };
+  let providers = scenario === "empty" ? [] : scenario === "docs" ? demo() : scenario.startsWith("accounts") ? accounts() : long ? [
     mk("very-long-provider-identifier-for-the-gateway", "A provider with a name that is much longer than the sidebar can ever show without wrapping", "https://example.com/some/very/long/path/that/keeps/going/and/going/and/going/for/a/while/v1",
       ["a-model-with-an-extremely-long-identifier-that-should-not-break-the-layout-1234567890[1m]", "short"], false),
     mk("second", "Second", "https://api.example.com/v1", ["m1", "m2", "m3"]),
@@ -121,6 +130,11 @@ const STUB = String.raw`
     claude_state: () => ({ running: scenario === "open" || scenario === "stale", stale: scenario === "stale" }),
     save_provider: () => scenario === "error" ? fail("HTTP 500: Internal Server Error (stubbed)") : cfg(),
     delete_provider: () => cfg(), fetch_models: () => ({ ids: ["m1", "m2"], catalog: {}, notChat: 3, free: 2 }),
+    // Sign-in with an account (ADR-035): Copilot shows a device code; "signedin" finishes on the first poll.
+    account_login: (a) => scenario === "error" ? fail("This build has no GitHub client_id (stubbed)")
+      : { ticket: "t1", url: "https://example.com/login", code: a?.input?.kind === "copilot" ? "ABCD-1234" : null },
+    account_login_status: () => scenario === "signedin" ? { state: "done", label: "user@example.com", baseUrl: null } : { state: "pending" },
+    account_login_cancel: () => null, account_login_open: () => null, account_logout: () => cfg(),
     test_provider: () => scenario === "error" ? fail("HTTP 500: Internal Server Error (stubbed)") : { message: "m1: OK", model: "m1", window: null },
     save_settings: () => cfg(), start_gateway: () => { running = true; return status(); }, stop_gateway: () => { running = false; return status(); },
     launch_claude: () => scenario === "error" ? fail("Could not start claude.exe: access denied (stubbed)") : ({ message: "Claude started (PID 4242)", warning: false }),
@@ -374,6 +388,13 @@ const SCREENS = {
   bodies: "(async () => { const b = document.getElementById('bodyBox'); b.open = true; const i = b.querySelectorAll('input')[1]; i.value = '{\"provider\":{\"only\":[\"primeintellect/flex\"]},\"service_tier\":\"flex\"}'; i.dispatchEvent(new Event('input', { bubbles: true })); b.scrollIntoView({ block: 'center' }); })()",
   bodiesbad: "(async () => { const b = document.getElementById('bodyBox'); b.open = true; const i = b.querySelectorAll('input')[0]; i.value = '[1, 2]'; i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('modelsInput').dispatchEvent(new Event('input', { bubbles: true })); const j = b.querySelectorAll('input')[0]; if (j === i || j.value !== '[1, 2]' || j.getAttribute('aria-invalid') !== 'true') throw new Error('bodiesbad: the typed fields were lost on re-render'); if (!document.getElementById('formNotice').classList.contains('dirty')) throw new Error('bodiesbad: the form is not marked unsaved'); document.getElementById('saveBtn').click(); await new Promise((r) => setTimeout(r, 200)); })()",
   installask: "(async () => { document.getElementById('settingsBtn').click(); await new Promise((r) => setTimeout(r, 400)); document.getElementById('desktopInstallBtn').click(); })()",
+  // Sign-in with an account (ADR-035): a new form from the ChatGPT template; the Copilot template
+  // after "Sign in" (the device code waits for the person); the OpenRouter key field with its button.
+  presetchatgpt: "(async () => { document.getElementById('addBtn').click(); await new Promise((r) => setTimeout(r, 300)); const p = document.getElementById('presetInput'); p.value = '1'; p.dispatchEvent(new Event('change', { bubbles: true })); })()",
+  copilotcode: "(async () => { document.getElementById('addBtn').click(); await new Promise((r) => setTimeout(r, 300)); const p = document.getElementById('presetInput'); p.value = '2'; p.dispatchEvent(new Event('change', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); document.getElementById('accountLoginBtn').click(); await new Promise((r) => setTimeout(r, 300)); })()",
+  // The same after the first poll of the ticket (1.5 s): signed in, not saved yet.
+  copilotdone: "(async () => { document.getElementById('addBtn').click(); await new Promise((r) => setTimeout(r, 300)); const p = document.getElementById('presetInput'); p.value = '2'; p.dispatchEvent(new Event('change', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); document.getElementById('accountLoginBtn').click(); await new Promise((r) => setTimeout(r, 1900)); })()",
+  presetopenrouter: "(async () => { document.getElementById('addBtn').click(); await new Promise((r) => setTimeout(r, 300)); const p = document.getElementById('presetInput'); p.value = '4'; p.dispatchEvent(new Event('change', { bubbles: true })); })()",
 };
 const W = [[1920, 1080], [1280, 800], [900, 700], [1000, 680], [1100, 740]];
 const shots = [];
@@ -484,6 +505,17 @@ add("normal", "help", [1], ["dark"], "en", { settleMs: 1000 });
 add("kitlong", "projectopen", [1, 2], ["dark"], "ru", { settleMs: 400 });
 add("error", "projectopen", [1], ["dark"], "ru", { settleMs: 400 });
 add("normal", "projectopen", [1], ["dark"], "en", { settleMs: 400 });
+// Sign-in with an account: before, waiting for the device code, done (unsaved), saved with Sign out,
+// a long address with a warning, a refusal, English.
+add("normal", "presetchatgpt", [0, 1, 2], ["light", "dark"]);
+add("normal", "copilotcode", [0, 1, 2], ["light", "dark"], "ru", { settleMs: 300 });
+add("signedin", "copilotdone", [1], ["light", "dark"]);
+add("accounts", "main", [0, 1, 2], ["light", "dark"]);
+add("accountslong", "main", [1, 2], ["dark"]);
+add("error", "copilotcode", [1], ["dark"], "ru", { settleMs: 300 });
+add("normal", "presetopenrouter", [1], ["light", "dark"]);
+add("normal", "copilotcode", [1], ["dark"], "en", { settleMs: 300 });
+add("accounts", "main", [1], ["light"], "en");
 // The README screenshots (docs/images): neutral demo providers; Settings on a taller window so the
 // whole page is in the frame. `node tools/ui-shots.mjs --only docs- --out state/docs-shots`.
 W.push([1280, 1140]);

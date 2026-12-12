@@ -36,7 +36,8 @@ Claude Desktop can run in third-party inference mode and Claude Code can talk to
 
 ## Features
 
-- Any number of providers, each with its own key, models and reasoning-level ceiling. Templates for OpenAI, OpenRouter, OpenCode Go and Zen (each also through its Anthropic API), DeepSeek, Gemini, Anthropic, Ollama, Ollama Cloud, llama.cpp and LM Studio.
+- Any number of providers, each with its own key, models and reasoning-level ceiling. Templates for OpenAI, OpenRouter, OpenCode Go and Zen (each also through its Anthropic API), DeepSeek, Gemini, Anthropic, Kimi Code, Ollama, Ollama Cloud, llama.cpp and LM Studio.
+- **Sign in with an account instead of a key**: a ChatGPT plan, a GitHub Copilot plan, and an OpenRouter key fetched in the browser. See [Sign in with an account](#sign-in-with-an-account).
 - **Load models from the provider**, with hints from the open [OpenCode model catalog](https://models.dev): readable names, 1M-context models and supported reasoning levels are filled in for you. Models Claude cannot talk to (embeddings, images, audio, and OpenCode Zen's free models, which OpenCode serves only to OpenCode itself) are left out of the list.
 - **Test connection** sends one real request through the gateway and shows the answer.
 - **MCP tools on demand.** Claude Code finds MCP tools with its own tool search, as the regular Claude does, instead of sending hundreds of tool schemas on every turn: with a few connectors a turn takes tens of thousands of tokens instead of 150–200 thousand. Works in the console and in the Code tab of Claude Desktop.
@@ -100,6 +101,20 @@ Set **Max reasoning level** on a provider and Claude offers a level picker for i
 ### Request fields
 
 The provider form's **Request fields** block takes a JSON object per model; it goes into the body of every request to that model. On OpenRouter it pins a model to one endpoint and tier: `{"provider":{"only":["primeintellect/flex"]},"service_tier":"flex"}` (the endpoint names are on the model's page). The provider's other models are not affected, and **Check** sends the fields too. For `opencode.ai` and `openrouter.ai` the gateway already sends what they ask for: usage in the stream, the session ID and OpenRouter's app attribution.
+
+### Sign in with an account
+
+Some templates sign in with your account instead of an API key (ADR-035):
+
+- **ChatGPT (plan)** uses OpenAI's *Sign in with ChatGPT* for open-source apps, a preview at OpenAI. Requests go to your ChatGPT Go, Plus, Pro or Business plan; the share of the limit PGC may use is set in ChatGPT under Settings → Usage. The gateway talks to OpenAI's Responses API and translates it for Claude. Between tool calls the model does not get its earlier reasoning back, so it thinks again at each step.
+- **GitHub Copilot (plan)** signs in with a GitHub device code shown in the form. Claude models go through Copilot's Anthropic API, the others through chat completions, and they spend your Copilot credits. The build needs PGC's GitHub OAuth app ID; without it the button says so and asks GitHub nothing.
+- **OpenRouter**: **Sign in to OpenRouter** next to the key field gets a regular key in the browser, so there is nothing to copy.
+
+Press **Sign in**, finish in the browser, then **Save**. Credential Manager keeps only the long-lived part of the sign-in (the refresh token, or GitHub's token when it never expires) under the provider's ID, like a key; the short-lived access token stays in memory and renews itself. **Sign out** forgets the sign-in and revokes it at OpenAI; GitHub access is revoked in GitHub's settings under Applications. When a sign-in expires, Claude gets an error that says to sign in again in PGC, and a used-up ChatGPT plan window is reported so that Claude Code does not retry it.
+
+Kimi Code gives other programs a key from the Kimi Code Console, so its template takes a key. Claude Pro/Max and Gemini subscriptions are not offered: their terms forbid signing in from other programs.
+
+Not checked with real accounts: the sign-ins and requests were tested against a local stand-in for each provider, built from their documentation.
 
 ### Local Ollama
 
@@ -192,6 +207,7 @@ The app talks to:
 | Where | When |
 |---|---|
 | The providers you add | When Claude or Claude Code sends a request, and on **Load from provider** / **Test connection** |
+| `auth.openai.com`, `github.com`, `api.github.com`, `openrouter.ai` | Only when you press **Sign in**; ChatGPT and Copilot sign-ins also renew their token there |
 | `models.opencode.ai` | On **Load from provider**, for model names and limits; nothing about you is sent |
 | `claude.ai/i18n/ru.json`, `claude.ai/i18n/dynamic/ru.json` | Only with the Russian Claude interface turned on: when Claude updates, and when the translation is missing |
 | An agent-kit source you type yourself on **Projects** | Only if Claude Code has no agent-kit marketplace and you set one; the built-in agent-kit needs no network |
@@ -211,6 +227,7 @@ There is no telemetry. Prompts and answers go only between Claude and your provi
 |---|---|
 | Settings and log | `%APPDATA%\app.provider-gateway-for-claude` |
 | Provider keys | Windows Credential Manager, service `claude-provider-gateway` |
+| Sign-ins with an account (the long-lived token only) | The same service, under the provider's ID |
 | Claude Desktop profile used by the app | `%LOCALAPPDATA%\ClaudeProviderGateway\Claude-3p` (the VM mode uses the standard `%LOCALAPPDATA%\Claude-3p`) |
 | Claude copy (~700 MB, with or without the translation) | `%LOCALAPPDATA%\ClaudeProviderGateway\claude-ru` |
 | Russian translation of claude.ai | `%APPDATA%\app.provider-gateway-for-claude\claude-ru.json` |

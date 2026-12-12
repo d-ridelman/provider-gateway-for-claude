@@ -125,13 +125,30 @@
               <span data-i18n="form.baseUrl"></span>
               <input id="baseInput" name="baseUrl" type="url" placeholder="https://api.openai.com/v1" spellcheck="false" required>
             </label>
-            <div class="field">
+            <div id="keyField" class="field">
               <label for="keyInput" data-i18n="form.apiKey"></label>
               <div class="key-row">
                 <input id="keyInput" type="password" autocomplete="new-password" spellcheck="false">
+                <button type="button" id="openrouterLoginBtn" class="ghost hidden" data-i18n="form.openrouterLogin"></button>
                 <button type="button" id="clearKeyBtn" class="ghost danger hidden" data-i18n="form.clearKey"></button>
               </div>
               <small id="keyHint"></small>
+            </div>
+            <!-- Sign-in with an account instead of a key (ADR-035): one block, moves as a whole. -->
+            <div id="accountField" class="field hidden">
+              <span data-i18n="form.account"></span>
+              <div class="key-row">
+                <span id="accountState" class="account-state" aria-live="polite"></span>
+                <button type="button" id="accountLoginBtn" class="ghost" data-i18n="form.accountLogin"></button>
+                <button type="button" id="accountLogoutBtn" class="ghost danger hidden" data-i18n="form.accountLogout"></button>
+              </div>
+              <div id="accountPending" class="key-row hidden">
+                <code id="accountCode" class="account-code"></code>
+                <button type="button" id="accountCopyBtn" class="ghost small" data-i18n="form.accountCopy"></button>
+                <button type="button" id="accountOpenBtn" class="ghost small" data-i18n="form.accountOpen"></button>
+                <button type="button" id="accountCancelBtn" class="ghost small" data-i18n="form.accountCancel"></button>
+              </div>
+              <small id="accountHint"></small>
             </div>
           </div>
 

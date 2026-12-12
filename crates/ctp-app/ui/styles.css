@@ -471,6 +471,12 @@ select {
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .key-row { display: flex; gap: 8px; }
 .key-row input { flex: 1 1 auto; }
+/* Sign-in with an account (ADR-035): the state fills the row like the key field does; the device
+   code waits for the person's hand, so it is amber and selectable as a whole. */
+.account-state { flex: 1 1 auto; min-width: 0; min-height: 34px; display: flex; align-items: center; color: var(--muted); overflow-wrap: anywhere; }
+.account-state.good { color: var(--accent-text); }
+#accountPending { margin-top: 8px; flex-wrap: wrap; align-items: center; }
+.account-code { flex: 1 1 auto; font: 700 var(--fs-lg)/24px var(--mono); color: var(--human-text); user-select: all; }
 /* A section of the card, not a card inside the card. */
 .alias-box { border-top: 1px solid var(--line); padding: 10px 0 0; margin: 2px 0 12px; }
 .alias-title { cursor: pointer; padding: 4px 0; }

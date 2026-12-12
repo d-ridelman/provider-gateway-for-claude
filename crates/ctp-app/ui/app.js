@@ -28,6 +28,9 @@ const draft = {
 // Templates: id, name, type and URL; the label is shown in the interface language.
 const PRESETS = [
   { label: { ru: "OpenAI", en: "OpenAI" }, id: "openai", name: "OpenAI", kind: "openai", baseUrl: "https://api.openai.com/v1" },
+  { label: { ru: "ChatGPT (подписка, вход через аккаунт)", en: "ChatGPT (plan, sign in with an account)" }, id: "chatgpt", name: "ChatGPT", kind: "openai", baseUrl: "https://api.openai.com/v1", account: "chatgpt" },
+  { label: { ru: "GitHub Copilot (подписка, вход через аккаунт)", en: "GitHub Copilot (plan, sign in with an account)" }, id: "copilot", name: "GitHub Copilot", kind: "openai", baseUrl: "https://api.githubcopilot.com", account: "copilot" },
+  { label: { ru: "Kimi Code (подписка, ключ)", en: "Kimi Code (plan, key)" }, id: "kimi", name: "Kimi Code", kind: "anthropic", baseUrl: "https://api.kimi.ai/coding" },
   { label: { ru: "OpenRouter", en: "OpenRouter" }, id: "openrouter", name: "OpenRouter", kind: "openai", baseUrl: "https://openrouter.ai/api/v1" },
   { label: { ru: "OpenRouter — Claude (Anthropic API)", en: "OpenRouter — Claude (Anthropic API)" }, id: "openrouter-anthropic", name: "OpenRouter (Anthropic)", kind: "anthropic", baseUrl: "https://openrouter.ai/api" },
   { label: { ru: "OpenCode Go (подписка)", en: "OpenCode Go (subscription)" }, id: "opencode-go", name: "OpenCode Go", kind: "openai", baseUrl: "https://opencode.ai/inference/go/openai/v1" },
@@ -49,6 +52,8 @@ const el = Object.fromEntries(
     "statusDot", "statusText", "portLabel", "providerList", "empty", "providerForm", "formTitle",
     "formSubtitle", "formKindBadge", "formKeyBadge", "idInput", "nameInput", "kindInput", "baseInput",
     "keyInput", "keyHint", "clearKeyBtn", "modelsInput", "maxEffortInput", "defaultEffortInput",
+    "keyField", "accountField", "accountState", "accountLoginBtn", "accountLogoutBtn", "accountPending",
+    "accountCode", "accountCopyBtn", "accountOpenBtn", "accountCancelBtn", "accountHint", "openrouterLoginBtn",
     "aliasBox", "aliasList", "windowBox", "windowList", "bodyBox", "bodyList", "deleteBtn", "formNotice", "settingsPanel", "portInput", "languageInput",
     "claudePathInput", "codeDirInput", "compactWindowInput", "launchCodeBtn", "launchRegularBtn", "tokenInput", "russianInput",
     "builtinBrowserInput", "artifactsInput", "coworkModeInput", "coworkModeHint",
@@ -84,6 +89,12 @@ let drafts = { windows: {}, bodies: {} };
 let formEpoch = 0;
 // The form as rendered: compared with the current one to spot unsaved changes.
 let formSnapshot = "";
+// Sign-in with an account (ADR-035): the kind of the open form ("chatgpt", "copilot") and its
+// sign-in — a ticket the app keeps until the form is saved, like a typed key.
+// login: { ticket, kind, state: "pending" | "done", code, label, baseUrl } or null.
+let formAccount = null;
+let login = null;
+let loginTimer = null;
 
 async function boot() {
   if (!invoke) {
@@ -322,7 +333,9 @@ function renderProviders() {
 
     const meta = document.createElement("span");
     meta.className = "meta";
-    const key = t(provider.hasKey ? "provider.keySet" : provider.needsKey ? "provider.keyMissing" : "provider.keyless");
+    const key = provider.account
+      ? t(provider.hasKey ? "provider.signedIn" : "provider.notSignedIn")
+      : t(provider.hasKey ? "provider.keySet" : provider.needsKey ? "provider.keyMissing" : "provider.keyless");
     meta.textContent = `${modelWord(provider.models.length)} · ${key}`;
 
     item.append(row, url, meta);
@@ -900,6 +913,7 @@ async function selectProvider(id) {
   state.isNew = false;
   state.originalId = id;
   state.clearKey = false;
+  cancelLogin(true);
   picker = [];
   formEpoch += 1;
   render();
@@ -912,6 +926,7 @@ async function newProvider() {
   state.isNew = true;
   state.originalId = null;
   state.clearKey = false;
+  cancelLogin(true);
   picker = [];
   formEpoch += 1;
   render();
@@ -1273,7 +1288,9 @@ function renderForm() {
   el.formSubtitle.textContent = state.isNew ? t("form.newSubtitle") : "";
   el.formSubtitle.classList.toggle("hidden", !state.isNew);
   el.formKindBadge.classList.add("hidden");
-  el.formKeyBadge.textContent = t(provider.hasKey ? "form.keySaved" : provider.needsKey ? "form.keyNotSet" : "form.keyNotNeeded");
+  el.formKeyBadge.textContent = provider.account
+    ? t(provider.hasKey ? "form.signedIn" : "form.notSignedIn")
+    : t(provider.hasKey ? "form.keySaved" : provider.needsKey ? "form.keyNotSet" : "form.keyNotNeeded");
   el.formKeyBadge.className = `badge soft ${provider.hasKey ? "good" : ""}`;
 
   el.presetField.classList.toggle("hidden", !state.isNew);
@@ -1300,7 +1317,9 @@ function renderForm() {
   el.keyInput.placeholder = t(provider.hasKey ? "form.keyPlaceholderSaved" : "form.keyPlaceholder");
   el.clearKeyBtn.classList.toggle("hidden", !provider.hasKey || state.isNew);
   el.deleteBtn.classList.toggle("hidden", state.isNew);
+  if (!login) formAccount = provider.account ?? null;
   renderKeyHint(provider);
+  renderAccount(provider);
 
   el.aliasBox.classList.toggle("hidden", !provider.aliases?.length);
   $("aliasSummary").textContent = t("form.aliases", { count: provider.aliases?.length ?? 0 });
@@ -1326,9 +1345,117 @@ function renderForm() {
 
 function renderKeyHint(provider = currentProvider()) {
   if (!provider) return;
+  if (login?.kind === "openrouter") {
+    el.keyHint.textContent = t(login.state === "done" ? "toast.openrouterKey" : "form.accountWaiting");
+    return;
+  }
   el.keyHint.textContent = state.clearKey
     ? t("form.keyHintClear")
     : t(provider.needsKey ? (provider.hasKey ? "form.keyHintSaved" : "form.keyHintMissing") : "form.keyHintLocal");
+}
+
+const isOpenRouter = (url) => /^https?:\/\/([^/]*\.)?openrouter\.ai(?=[/:]|$)/i.test(url.trim());
+
+// The sign-in block replaces the key field for account providers (ADR-035); OpenRouter keeps the
+// key field and gets a "Sign in to OpenRouter" button that fetches a key instead of a paste.
+function renderAccount(provider = currentProvider()) {
+  const on = !!formAccount;
+  el.accountField.classList.toggle("hidden", !on);
+  el.keyField.classList.toggle("hidden", on);
+  const routerPending = login?.kind === "openrouter" && login.state === "pending";
+  el.openrouterLoginBtn.classList.toggle("hidden", on || !isOpenRouter(el.baseInput.value));
+  el.openrouterLoginBtn.textContent = t(routerPending ? "form.accountCancel" : "form.openrouterLogin");
+  if (!on) return;
+  const pending = login?.state === "pending";
+  const done = login?.state === "done";
+  const saved = !login && !state.isNew && !!provider?.hasKey;
+  el.formKeyBadge.textContent = t(done || saved ? "form.signedIn" : "form.notSignedIn");
+  el.formKeyBadge.className = `badge soft ${done || saved ? "good" : ""}`;
+  const label = done ? login.label : provider?.accountLabel;
+  el.accountState.textContent = pending
+    ? t("form.accountWaiting")
+    : done || saved
+      ? label ? t("form.accountAs", { label }) : t("form.accountDone")
+      : t("form.accountNone");
+  el.accountState.classList.toggle("good", done || saved);
+  el.accountLoginBtn.textContent = t(done || saved ? "form.accountRelogin" : "form.accountLogin");
+  el.accountLoginBtn.classList.toggle("hidden", pending);
+  el.accountLogoutBtn.classList.toggle("hidden", !saved);
+  el.accountPending.classList.toggle("hidden", !pending);
+  el.accountCode.textContent = login?.code ?? "";
+  el.accountCode.classList.toggle("hidden", !login?.code);
+  el.accountCopyBtn.classList.toggle("hidden", !login?.code);
+  const hint = formAccount === "copilot" ? "form.accountHintCopilot" : "form.accountHintChatgpt";
+  el.accountHint.textContent = done
+    ? t("form.accountSaveHint")
+    : pending && login.code
+      ? t("form.accountWaitingCode")
+      : saved && provider.accountWarning
+        ? t("form.accountWarning", { error: provider.accountWarning })
+        : t(hint);
+}
+
+function loginTicket() {
+  return login?.state === "done" ? login.ticket : null;
+}
+
+async function startLogin(kind) {
+  cancelLogin(true);
+  try {
+    const providerId = state.isNew ? null : state.originalId;
+    const started = await invoke("account_login", { input: { kind, providerId } });
+    login = { ticket: started.ticket, kind, state: "pending", code: started.code ?? null };
+    loginTimer = setInterval(pollLogin, 1500);
+  } catch (exc) {
+    toast(t("toast.accountFailed", { error: formatError(exc) }), "error");
+  }
+  renderAccount();
+  renderKeyHint();
+}
+
+async function pollLogin() {
+  const ticket = login?.state === "pending" ? login.ticket : null;
+  if (!ticket) return;
+  const status = await invoke("account_login_status", { ticket }).catch(() => null);
+  // Another sign-in or another form meanwhile: this answer is not wanted.
+  if (!status || status.state === "pending" || login?.ticket !== ticket) return;
+  clearInterval(loginTimer);
+  loginTimer = null;
+  if (status.state === "done") {
+    login = { ...login, state: "done", code: null, label: status.label, baseUrl: status.baseUrl };
+    if (status.baseUrl) el.baseInput.value = status.baseUrl;
+    toast(login.kind === "openrouter" ? t("toast.openrouterKey") : `${t("form.accountDone")}. ${t("form.accountSaveHint")}`, "good");
+  } else {
+    login = null;
+    toast(t("toast.accountFailed", { error: status.message ?? "" }), "error");
+  }
+  renderAccount();
+  renderKeyHint();
+  renderNotice();
+}
+
+// quiet: the caller re-renders (switching forms, saving).
+function cancelLogin(quiet = false) {
+  if (loginTimer) clearInterval(loginTimer);
+  loginTimer = null;
+  if (login?.state === "pending") invoke("account_login_cancel", { ticket: login.ticket }).catch(() => {});
+  login = null;
+  if (!quiet) {
+    renderAccount();
+    renderKeyHint();
+  }
+}
+
+async function logout() {
+  const provider = currentProvider();
+  if (!provider || state.isNew) return;
+  try {
+    state.config = await invoke("account_logout", { id: provider.id });
+    toast(t(provider.account === "copilot" ? "toast.accountSignedOut" : "toast.accountSignedOutPlain"), "good");
+    render();
+  } catch (exc) {
+    toast(formatError(exc), "error");
+  }
 }
 
 function snapshot() {
@@ -1339,6 +1466,7 @@ function snapshot() {
     formProvider(),
     el.keyInput.value.trim(),
     state.clearKey,
+    loginTicket(),
     typed(drafts.windows),
     typed(drafts.bodies),
   ]);
@@ -1760,6 +1888,23 @@ function bind() {
   el.keyInput.addEventListener("input", () => {
     if (el.keyInput.value.trim()) state.clearKey = false;
   });
+  // Sign-in with an account (ADR-035).
+  el.accountLoginBtn.addEventListener("click", () => startLogin(formAccount));
+  el.accountCancelBtn.addEventListener("click", () => cancelLogin());
+  el.accountLogoutBtn.addEventListener("click", logout);
+  el.accountOpenBtn.addEventListener("click", () => {
+    if (login?.ticket) invoke("account_login_open", { ticket: login.ticket }).catch(() => {});
+  });
+  el.accountCopyBtn.addEventListener("click", async () => {
+    if (!login?.code) return;
+    await invoke("copy_text", { text: login.code }).catch(() => {});
+    toast(t("toast.codeCopied"), "good");
+  });
+  el.openrouterLoginBtn.addEventListener("click", () => {
+    if (login?.kind === "openrouter" && login.state === "pending") cancelLogin();
+    else startLogin("openrouter");
+  });
+  el.baseInput.addEventListener("input", () => renderAccount());
 
   el.startBtn.addEventListener("click", () => startGateway());
   el.stopBtn.addEventListener("click", stopGateway);
@@ -1886,6 +2031,7 @@ function formProvider() {
     labels: Object.fromEntries(Object.entries(labels).filter(([id]) => ids.has(id))),
     windows: Object.fromEntries(Object.entries(windows).filter(([id, tokens]) => ids.has(id) && tokens > 0)),
     bodies: Object.fromEntries(Object.entries(bodies).filter(([id]) => ids.has(id))),
+    account: formAccount,
   };
 }
 
@@ -2005,6 +2151,7 @@ function probeInput() {
     provider: formProvider(),
     originalId: state.originalId,
     apiKey: apiKey || (state.clearKey ? "" : null),
+    login: loginTicket(),
   };
 }
 
@@ -2021,9 +2168,13 @@ function applyPreset() {
   el.formKindBadge.textContent = preset.kind;
   picker = [];
   formEpoch += 1; // a "Load models" answer for the old address is no longer wanted
+  cancelLogin(true);
+  formAccount = preset.account ?? null;
+  renderAccount();
+  renderKeyHint();
   renderPicker();
   renderNotice();
-  el.keyInput.focus();
+  (formAccount ? el.accountLoginBtn : el.keyInput).focus();
 }
 
 // Catalog hint for an ID; hasOwn so a model named "constructor" finds no Object.
@@ -2201,7 +2352,13 @@ async function saveProviderOnce() {
   }
   const provider = formProvider();
   const apiKey = el.keyInput.value.trim();
-  const input = { provider, originalId: state.originalId, apiKey: apiKey || null, clearKey: state.clearKey };
+  const input = {
+    provider,
+    originalId: state.originalId,
+    apiKey: apiKey || null,
+    clearKey: state.clearKey,
+    login: loginTicket(),
+  };
   const wasRunning = starting > 0 || !!state.status?.running;
   const first = !state.config?.providers?.length;
   try {
@@ -2210,6 +2367,7 @@ async function saveProviderOnce() {
     state.originalId = state.selectedId;
     state.isNew = false;
     state.clearKey = false;
+    if (input.login) login = null; // the app took the ticket with the save
     picker = [];
     render();
     await restartIfWas(wasRunning, t("toast.providerSaved"));
@@ -2238,6 +2396,7 @@ async function deleteProvider() {
     state.originalId = state.selectedId;
     state.isNew = false;
     state.clearKey = false; // otherwise "remove key" of the deleted provider would hit a neighbour
+    cancelLogin(true);
     picker = [];
     formEpoch += 1;
     render();
