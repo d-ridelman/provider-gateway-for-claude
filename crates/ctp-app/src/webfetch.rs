@@ -26,10 +26,12 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 const HIDDEN_LIMIT: Duration = Duration::from_secs(30);
 
 /// HTTP-статус страницы и, если это JSON (проверка пройдена), её текст. Статус отличает
-/// «файла нет» от проверки на бота, которая ещё идёт.
+/// «файла нет» от проверки на бота, которая ещё идёт. Текст — только догруженный: 4 МБ
+/// перевода приходят частями, и раньше в разбор попадали первые сто строк.
 const SCRIPT: &str = "(() => { \
     const status = performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0; \
-    if (document.contentType !== 'application/json') return { status }; \
+    if (document.readyState !== 'complete' || document.contentType !== 'application/json') \
+        return { status }; \
     const pre = document.querySelector('pre'); \
     return { status, text: pre ? pre.textContent : document.body.innerText }; })()";
 
