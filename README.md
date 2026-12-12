@@ -55,14 +55,14 @@ Claude Desktop can run in third-party inference mode and Claude Code can talk to
 - **A critic model for project scripts**: pick another gateway model that reviews an agent's work, so a reviewer works without a Claude subscription too.
 - **"?" next to the harder settings** opens a short explanation in plain words: what it is, why it is there and what happens if you leave it alone.
 - **Lives in the tray** while you work; the gateway keeps running when the window is closed.
-- **Updates itself** from GitHub Releases; every update is verified against a signing key built into the app.
+- **Tells you about a new version** from GitHub Releases (tray, a Windows notification, a button in the window) and installs it when you click; every update is verified against a signing key built into the app. The portable exe replaces itself.
 - **Built-in browser switch**: third-party mode turns Claude Desktop's browser pane off; a tick in Settings turns it on at every launch from the gateway.
 - English and Russian interface, light and dark theme: as in Windows by default, and switchable in the title bar or in Settings.
 
 ## Requirements
 
 - Windows 10 version 2004 (build 19041) or Windows 11, x64, with WebView2 (built into Windows 11).
-- [Claude Desktop](https://claude.ai/download) for the desktop chat. Tested with Claude Desktop 18.19841.1; on a newer release the app checks it at launch and says in Settings if one of its patches no longer matches.
+- [Claude Desktop](https://claude.ai/download) for the desktop chat. Tested with Claude Desktop 18.19841.1; its patches were also checked on 19.9903.1. On a newer release the app checks it at launch and says in Settings if one of its patches no longer matches.
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) for the terminal agent (optional). Tested with Claude Code 2.1.334 in Claude Desktop 18.19841.1's Code tab and 2.1.335 in the console.
 - An account and API key with at least one provider, or a local model server.
 - Internet access for the downloads: Claude from Anthropic's own addresses, app updates from GitHub Releases, the Cowork VM image (more than 1 GB) from `downloads.claude.ai`.
@@ -80,7 +80,7 @@ The installer is not code-signed yet, so Windows SmartScreen may warn about an u
 Get-FileHash .\Provider-Gateway-for-Claude_*_x64-setup.exe -Algorithm SHA256
 ```
 
-A portable `.exe` is attached to each release as well. Its built-in update runs the installer, so after updating you get the installed app; the portable file itself stays as it was.
+A portable `.exe` is attached to each release as well. It updates itself: it downloads the portable exe of the new release, checks its signature and puts it in place of its own. A portable 0.2.8 or older does not know this yet: its one update to 0.2.9 runs the installer, as before, and leaves the installed app next to it.
 
 ## Quick start
 
@@ -91,7 +91,7 @@ A portable `.exe` is attached to each release as well. Its built-in update runs 
 
 <p align="center">
   <img src="docs/images/new-en.png" width="49%" alt="A new provider: template, address, key and models">
-  <img src="docs/images/settings-en.png" width="49%" alt="Settings: Claude Desktop, Claude Code with its main model, the app (language, theme, port, token, updates)">
+  <img src="docs/images/settings-en.png" width="49%" alt="Settings: Claude Desktop with its versions, the models (main, backup, critic), Claude Code, the app (updates, language, theme)">
 </p>
 
 ### Reasoning levels
@@ -122,15 +122,15 @@ Without a GPU Ollama gives a model a 4096-token window and silently drops the st
 
 ### Main model for Claude Code
 
-Settings → **Model for Claude Code** picks the gateway model for Claude Code. In the **Claude Code** console every role Claude Code asks for goes to it: the session, subagents that inherit the model (Explore, Plan), `model: opus`, `model: haiku` and `model: fable`, and every row of `/model` shows it by name instead of Anthropic's own Opus or Fable. In the Code tab of Claude Desktop (from the next **Open Claude**) it is the main (`sonnet`) model; the other roles there are Desktop's own choice. A subagent can also name any gateway model directly in its `model:` field, and `/model <name>` switches the session.
+Settings → Models → **Main** picks the gateway model for Claude Code. In the **Claude Code** console every role Claude Code asks for goes to it: the session, subagents that inherit the model (Explore, Plan), `model: opus`, `model: haiku` and `model: fable`, and every row of `/model` shows it by name instead of Anthropic's own Opus or Fable. In the Code tab of Claude Desktop (from the next **Open Claude**) it is the main (`sonnet`) model; the other roles there are Desktop's own choice. A subagent can also name any gateway model directly in its `model:` field, and `/model <name>` switches the session.
 
 ### Backup model
 
-Settings → **Backup model** picks a second gateway model for when the main one gives no usable answer: a network failure, a timeout, an exhausted balance or quota, a 5xx error, or a response body that cannot be read. The gateway retries the same request there once and gives the client the backup's answer; errors of the request itself (400, 401, 403, 404, 413, 422) are not moved. The conversation goes to the backup's provider and the spend goes there too; the switch is not visible in Claude, the log says which model answered. If both fail, the client gets the main model's refusal, as without a backup. Changing the backup restarts the gateway.
+Settings → Models → **Backup** picks a second gateway model for when the main one gives no usable answer: a network failure, a timeout, an exhausted balance or quota, a 5xx error, or a response body that cannot be read. The gateway retries the same request there once and gives the client the backup's answer; errors of the request itself (400, 401, 403, 404, 413, 422) are not moved. The conversation goes to the backup's provider and the spend goes there too; the switch is not visible in Claude, the log says which model answered. If both fail, the client gets the main model's refusal, as without a backup. Changing the backup restarts the gateway.
 
 ### Critic for project scripts
 
-Settings → **Critic for project scripts** picks a second gateway model that reviews an agent's work (agent-kit's critic answers ACCEPT or REJECT with a reason). Another model than the main one is better: the same model has the same blind spots. When a critic is chosen and the gateway runs, Claude Desktop and the console opened from PGC get `AGENT_KIT_PGC_URL`, `AGENT_KIT_PGC_TOKEN` (the gateway's local token), `AGENT_KIT_PGC_MODEL` and `AGENT_KIT_CRITIC_VIA=pgc`, so project scripts started there can call it. The token works only on `127.0.0.1`; still, every script started from those sessions can read it. Changing the critic does not restart the gateway.
+Settings → Models → **Critic** picks a second gateway model that reviews an agent's work (agent-kit's critic answers ACCEPT or REJECT with a reason). Another model than the main one is better: the same model has the same blind spots. When a critic is chosen and the gateway runs, Claude Desktop and the console opened from PGC get `AGENT_KIT_PGC_URL`, `AGENT_KIT_PGC_TOKEN` (the gateway's local token), `AGENT_KIT_PGC_MODEL` and `AGENT_KIT_CRITIC_VIA=pgc`, so project scripts started there can call it. The token works only on `127.0.0.1`; still, every script started from those sessions can read it. Changing the critic does not restart the gateway.
 
 ### Projects
 
@@ -191,10 +191,12 @@ Email sign-in happens inside Claude's window, through the VPN. Google and SSO si
 
 ### Claude without installing
 
-Settings → **Download Claude Desktop** and **Download Claude Code**: both come from Anthropic's own addresses, in one of two ways.
+In Settings, Claude Desktop and Claude Code each have **Download portable** and **Install**: both come from Anthropic's own addresses.
 
 - **Without installing** (for PCs where you may not install software). Claude Desktop is unpacked from its full package into the app folder, and Open Claude runs it. Claude Code goes into the same folder, and the "Portable Claude Code" tick makes the **Claude Code** button use it. Portable Claude Code has its own settings folder (`CLAUDE_CONFIG_DIR`) and its self-update is off; PGC updates it with the same button.
 - **Install**: the official Claude Desktop installer, or `claude install` for Claude Code, the way Anthropic does it. If Claude is already installed, the window asks first, because that is your regular Claude.
+
+**Open Claude** takes the newest Claude Desktop, installed or portable (the installed one on a tie), unless Settings has a path of your own. The Claude Desktop block lists both versions and the newest one at Anthropic; **Check version** asks Anthropic at once. With **Watch for new versions** on, PGC asks once a day, and when the portable Claude is older and no installed Claude has the new version, the new one downloads and unpacks in the background (about 300 MB) with the same checks. An open Claude is left alone; the next Open Claude takes the new version. An installed Claude updates itself, and the window offers the official installer when it is behind.
 
 With the VPN on in PGC, downloads go through it. If the core is not running, the download does not start and the window says why; if the node does not answer, the error suggests picking another. The mihomo core itself is downloaded directly.
 
@@ -211,13 +213,13 @@ The app talks to:
 | `models.opencode.ai` | On **Load from provider**, for model names and limits; nothing about you is sent |
 | `claude.ai/i18n/ru.json`, `claude.ai/i18n/dynamic/ru.json` | Only with the Russian Claude interface turned on: when Claude updates, and when the translation is missing |
 | An agent-kit source you type yourself on **Projects** | Only if Claude Code has no agent-kit marketplace and you set one; the built-in agent-kit needs no network |
-| `github.com` (this repository's releases) | Update check at start and once a day; turn it off in Settings |
+| `github.com` (this repository's releases) | Update check at start and once a day; turn off **Watch for new versions** in Settings to stop it |
 | `html.duckduckgo.com`, `lite.duckduckgo.com`, `search.brave.com` | When Claude's built-in web search runs: the gateway answers it itself and sends the words the model chose to search for (no account, no keys). It is always on (there is no switch for it yet) |
 | `github.com/MetaCubeX/mihomo` (releases) | Only on **Download the core** |
 | Your VPN subscription addresses and their nodes | While the proxy is on: the core updates subscriptions and goes through the chosen node |
 | `www.gstatic.com/generate_204` | Node latency tests (the core) |
 | `1.1.1.1`, `dns.google` | The core's DNS, in TUN mode only |
-| `downloads.claude.ai`, `claude.ai` | Only on **Download Claude Desktop / Claude Code** |
+| `downloads.claude.ai`, `claude.ai` | On **Download portable** / **Install** of Claude Desktop and Claude Code; for Claude Desktop's version list (`RELEASES`) also on **Check version** and, with **Watch for new versions** on, once a day, when the background update of the portable Claude downloads from there too |
 
 There is no telemetry. Prompts and answers go only between Claude and your provider through the local gateway; the search words of a web search also go to the search engines above. Those search words are written to `gateway.log` next to the settings, in plain text.
 
