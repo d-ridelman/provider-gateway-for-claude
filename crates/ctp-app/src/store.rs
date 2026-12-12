@@ -198,6 +198,19 @@ pub fn clean_endpoint(mut row: ProviderRow) -> Result<ProviderRow, String> {
     } else {
         "openai".to_string()
     };
+    row.account = row
+        .account
+        .take()
+        .map(|kind| kind.trim().to_ascii_lowercase())
+        .filter(|kind| !kind.is_empty());
+    if let Some(kind) = &row.account
+        && ctp_gateway::account::AccountKind::parse(kind).is_none()
+    {
+        return Err(tr!(
+            "Неизвестный вид входа «{kind}»",
+            "Unknown sign-in kind \"{kind}\""
+        ));
+    }
     row.base_url = row.base_url.trim().trim_end_matches('/').to_string();
     if row.base_url.is_empty() {
         return Err(tr!(
@@ -362,6 +375,10 @@ pub fn ui_config(config: &Config, dir: &Path) -> UiConfig {
             labels: row.labels.clone(),
             windows: row.windows.clone(),
             bodies: row.bodies.clone(),
+            account: row.account.clone(),
+            account_label: row.account_label.clone(),
+            // Знает только живой вход (`account::Logins::warning`), его дописывает `get_config`.
+            account_warning: None,
         })
         .collect();
     UiConfig {
@@ -430,6 +447,7 @@ pub fn provider_config(row: &ProviderRow, api_key: Option<String>) -> ProviderCo
         default_effort: row.default_effort.clone(),
         // Для opencode.ai шлюз подставляет заголовок сам.
         session_header: None,
+        account: row.account.clone(),
     }
 }
 
@@ -437,7 +455,14 @@ pub fn build_file(config: &Config) -> Result<ProvidersFile, String> {
     let providers: Vec<ProviderConfig> = config
         .providers
         .iter()
-        .map(|row| provider_config(row, get_key(&row.id)))
+        // У входа через аккаунт в Credential Manager не ключ, а секрет входа: шлюзу его даёт
+        // `account::Logins`, в конфиг он не идёт (ADR-035).
+        .map(|row| {
+            provider_config(
+                row,
+                row.account.is_none().then(|| get_key(&row.id)).flatten(),
+            )
+        })
         .filter(|provider| !provider.models.is_empty())
         .collect();
     if providers.is_empty() {

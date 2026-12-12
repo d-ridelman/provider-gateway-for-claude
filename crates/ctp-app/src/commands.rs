@@ -9,7 +9,11 @@ use tauri::State;
 #[tauri::command(async)]
 pub fn get_config(shared: State<'_, AppShared>) -> Result<UiConfig, String> {
     let config = shared.config.lock().unwrap().clone();
-    Ok(store::ui_config(&config, &shared.config_dir))
+    let mut ui = store::ui_config(&config, &shared.config_dir);
+    for provider in &mut ui.providers {
+        provider.account_warning = shared.logins.warning(&provider.id);
+    }
+    Ok(ui)
 }
 
 #[tauri::command(async)]
@@ -22,7 +26,20 @@ pub fn save_provider(
 
 /// Ядро `save_provider` без Tauri: ключ и конфиг пишутся в два шага, и тесты ходят сюда.
 fn save_provider_in(shared: &AppShared, input: SaveProviderInput) -> Result<UiConfig, String> {
-    let row = store::clean_row(input.provider)?;
+    let mut row = store::clean_row(input.provider)?;
+    // Вход через аккаунт из этой формы (ADR-035): что он сообщил о провайдере — в строку.
+    let login = input
+        .login
+        .as_deref()
+        .map(|ticket| shared.logins.done(ticket))
+        .transpose()?;
+    if let Some(login) = &login {
+        row.account_label = login.label.clone();
+        row.account_client = login.client.clone().or(row.account_client);
+        if let Some(base_url) = &login.base_url {
+            row.base_url = base_url.clone();
+        }
+    }
     let original = input.original_id.as_deref();
     let renamed_from = original.filter(|old| *old != row.id);
     let mut config = shared.config.lock().unwrap();
@@ -33,6 +50,8 @@ fn save_provider_in(shared: &AppShared, input: SaveProviderInput) -> Result<UiCo
     let typed = input.api_key.as_deref().map(str::trim).unwrap_or("");
     let new_key = if input.clear_key {
         None
+    } else if let Some(login) = &login {
+        Some(login.stored()?)
     } else if !typed.is_empty() {
         Some(typed.to_string())
     } else if let Some(old) = renamed_from {
@@ -75,6 +94,17 @@ fn save_provider_in(shared: &AppShared, input: SaveProviderInput) -> Result<UiCo
     }
     if let Some(old) = renamed_from {
         store::delete_key(old);
+        shared.logins.drop_account(old);
+    }
+    // Новый вход или стёртый ключ: прежний вход этого ID больше не действует.
+    if login.is_some() || input.clear_key {
+        shared.logins.drop_account(&row.id);
+    }
+    if let Some(crate::account::Got::Account(account)) = login.map(|login| login.got) {
+        shared.logins.adopt(&row.id, account);
+    }
+    if let Some(ticket) = input.login.as_deref() {
+        shared.logins.forget(ticket);
     }
     *config = next;
     // У новой модели появился псевдоним: окно сжатия пишется и ему (ADR-019).
@@ -89,21 +119,56 @@ fn save_provider_in(shared: &AppShared, input: SaveProviderInput) -> Result<UiCo
 /// провайдера, `Some("")` — без ключа («Удалить ключ»), иначе введённый.
 /// Для новой формы сохранённый ключ не берём: ID в ней набран руками и может совпасть
 /// с чужим провайдером, тогда его ключ ушёл бы на другой хост.
-fn probe_provider(input: ProbeInput) -> Result<ctp_core::config::ProviderConfig, String> {
+/// Вход через аккаунт — из квитанции формы или вход сохранённого провайдера, тот же, что у
+/// шлюза (ADR-035).
+fn probe_provider(
+    shared: &AppShared,
+    input: ProbeInput,
+) -> Result<
+    (
+        ctp_core::config::ProviderConfig,
+        Option<std::sync::Arc<ctp_gateway::account::Account>>,
+    ),
+    String,
+> {
     let row = store::clean_endpoint(input.provider)?;
+    if let Some(ticket) = input.login.as_deref() {
+        let login = shared.logins.done(ticket)?;
+        return Ok(match login.got {
+            crate::account::Got::Key(key) => (store::provider_config(&row, Some(key)), None),
+            crate::account::Got::Account(account) => {
+                (store::provider_config(&row, None), Some(account))
+            }
+        });
+    }
+    if row.account.is_some() {
+        let saved = input.original_id.as_deref().and_then(|id| {
+            let config = shared.config.lock().unwrap();
+            config.providers.iter().find(|p| p.id == id).cloned()
+        });
+        let account = saved
+            .filter(|saved| saved.account == row.account)
+            .and_then(|saved| shared.logins.account(&saved));
+        return Ok((store::provider_config(&row, None), account));
+    }
     let key = match input.api_key {
         Some(key) => Some(key.trim().to_string()),
         None => input.original_id.as_deref().and_then(store::get_key),
     };
-    Ok(store::provider_config(&row, key))
+    Ok((store::provider_config(&row, key), None))
 }
 
 const CATALOG_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[tauri::command]
-pub async fn fetch_models(input: ProbeInput) -> Result<FetchedModels, String> {
-    let config = probe_provider(input)?;
-    let provider = ctp_gateway::state::Provider::from_config(&config).map_err(|e| e.to_string())?;
+pub async fn fetch_models(
+    shared: State<'_, AppShared>,
+    input: ProbeInput,
+) -> Result<FetchedModels, String> {
+    let (config, account) = probe_provider(&shared, input)?;
+    let mut provider =
+        ctp_gateway::state::Provider::from_config(&config).map_err(|e| e.to_string())?;
+    provider.account = account;
     // Каталог OpenCode — параллельно и без права сорвать или затянуть загрузку списка:
     // после ответа провайдера ждём его не дольше CATALOG_GRACE.
     let catalog = tokio::spawn(crate::catalog::load());
@@ -123,8 +188,11 @@ pub async fn fetch_models(input: ProbeInput) -> Result<FetchedModels, String> {
 /// Короткий настоящий запрос к первой модели формы через шлюз. У локальной Ollama ещё и
 /// окно загруженной модели из `/api/ps` (ADR-030): форма запишет его модели.
 #[tauri::command]
-pub async fn test_provider(input: ProbeInput) -> Result<crate::model::Tested, String> {
-    let config = probe_provider(input)?;
+pub async fn test_provider(
+    shared: State<'_, AppShared>,
+    input: ProbeInput,
+) -> Result<crate::model::Tested, String> {
+    let (config, account) = probe_provider(&shared, input)?;
     let (alias, model) = config
         .models
         .first()
@@ -137,7 +205,7 @@ pub async fn test_provider(input: ProbeInput) -> Result<crate::model::Tested, St
         providers: vec![config],
     };
     let started = std::time::Instant::now();
-    let reply = ctp_gateway::probe::chat_check(file, &alias).await?;
+    let reply = ctp_gateway::probe::chat_check(file, &alias, account).await?;
     let secs = started.elapsed().as_secs_f32();
     let mut message = tr!(
         "{model} ответила за {secs:.1} с: «{reply}»",
@@ -170,6 +238,7 @@ fn delete_provider_in(shared: &AppShared, id: &str) -> Result<UiConfig, String> 
     store::save(&shared.config_dir, &next).map_err(|exc| exc.to_string())?;
     *config = next;
     store::delete_key(id);
+    shared.logins.drop_account(id);
     // Ключи окна сжатия его моделей больше не нужны (ADR-025).
     crate::compact::sync(&config);
     let ui = store::ui_config(&config, &shared.config_dir);
@@ -1132,6 +1201,7 @@ mod tests {
             original_id: original.map(str::to_string),
             api_key: key.map(str::to_string),
             clear_key: clear,
+            login: None,
         }
     }
 
@@ -1163,6 +1233,57 @@ mod tests {
         let mut with_critic = with_backup.clone();
         with_critic.critic = with_backup.backup.clone();
         assert!(!restarts_gateway(false, &with_backup, &with_critic));
+    }
+
+    #[test]
+    fn a_sign_in_from_the_form_is_saved_under_the_provider_and_forgotten_with_it() {
+        use crate::account::{Got, Login};
+        use ctp_gateway::account::{Account, AccountKind, Secret};
+        use std::sync::Arc;
+        let (shared, dir, _fake) = app();
+        let secret = Secret {
+            refresh: Some("rt-1".into()),
+            client: Some("oaiapp_1".into()),
+            token: None,
+        };
+        let account = Arc::new(Account::new(
+            AccountKind::ChatGpt,
+            secret.clone(),
+            Box::new(|_| Ok(())),
+        ));
+        shared.logins.insert_done(
+            "t1",
+            Login {
+                got: Got::Account(account.clone()),
+                label: Some("me@example.com".into()),
+                base_url: None,
+                client: Some("oaiapp_1".into()),
+            },
+        );
+        let mut save = input("gpt", None, None, false);
+        save.provider.account = Some("chatgpt".into());
+        save.login = Some("t1".into());
+        save_provider_in(&shared, save).unwrap();
+
+        assert_eq!(Secret::from_stored(&key_of("gpt").unwrap()), Some(secret));
+        let config = shared.config.lock().unwrap().clone();
+        let row = config.providers.iter().find(|p| p.id == "gpt").unwrap();
+        assert_eq!(row.account_label.as_deref(), Some("me@example.com"));
+        assert_eq!(row.account_client.as_deref(), Some("oaiapp_1"));
+        // Шлюз и проверки получают тот же вход, квитанция израсходована.
+        assert!(Arc::ptr_eq(&shared.logins.account(row).unwrap(), &account));
+        assert!(shared.logins.done("t1").is_err());
+        // Секрет входа не уходит в конфиг шлюза как ключ.
+        assert!(
+            store::build_file(&config).unwrap().providers[0]
+                .api_key
+                .is_none()
+        );
+
+        delete_provider_in(&shared, "gpt").unwrap();
+        assert!(key_of("gpt").is_none());
+        assert!(shared.logins.drop_account("gpt").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

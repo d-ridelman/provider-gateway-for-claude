@@ -25,6 +25,7 @@ tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 sha2.workspace = true
+base64 = "0.22"
 reqwest = { workspace = true, features = ["blocking"] }
 futures-util.workspace = true
 sha1 = "0.10"
@@ -59,4 +60,4 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 wiremock.workspace = true
-base64 = "0.22"
+

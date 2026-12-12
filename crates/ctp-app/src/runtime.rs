@@ -32,8 +32,19 @@ pub async fn start(shared: &AppShared) -> Result<UiStatus, String> {
     let config = { shared.config.lock().unwrap().clone() };
 
     let file = store::build_file(&config)?;
-    let router = ModelRouter::new(file)
+    let mut router = ModelRouter::new(file)
         .map_err(|exc| tr!("Конфиг провайдеров: {exc}", "Provider config: {exc}"))?;
+    // Вход через аккаунт — тот же, что у проверок формы (ADR-035). Нет входа — шлюз ответит
+    // по этим моделям 401 с советом войти.
+    for provider in &mut router.providers {
+        if provider.account_kind.is_some() {
+            provider.account = config
+                .providers
+                .iter()
+                .find(|row| row.id == provider.id)
+                .and_then(|row| shared.logins.account(row));
+        }
+    }
 
     let rows: HashMap<String, crate::model::AliasRow> = config
         .providers

@@ -124,6 +124,8 @@ pub struct Account {
     pub kind: AccountKind,
     token_url: String,
     live: tokio::sync::Mutex<Live>,
+    /// Копия секрета для чтения без async: сохранение формы пишет её в Credential Manager.
+    stored: Mutex<Secret>,
     persist: Mutex<Persist>,
     warning: Mutex<Option<String>>,
 }
@@ -140,6 +142,7 @@ impl Account {
         Self {
             kind,
             token_url: kind.token_url().to_string(),
+            stored: Mutex::new(secret.clone()),
             live: tokio::sync::Mutex::new(Live {
                 secret,
                 access: None,
@@ -180,8 +183,17 @@ impl Account {
             .clone()
     }
 
-    pub async fn secret(&self) -> Secret {
-        self.live.lock().await.secret.clone()
+    /// Секрет сейчас — с последним refresh-токеном.
+    pub fn secret(&self) -> Secret {
+        self.stored
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// «Выйти»: запросы через этот вход дальше получают отказ, не дожидаясь перезапуска шлюза.
+    pub async fn sign_out(&self) {
+        self.live.lock().await.dead = Some("signed out in Provider Gateway for Claude".into());
     }
 
     /// Действующий токен для запроса; истекает — обновляется (один refresh на всех).
@@ -286,6 +298,7 @@ impl Account {
                 tracing::warn!(kind = self.kind.as_str(), error = %exc, "the refreshed sign-in was not saved");
                 *self.warning.lock().unwrap_or_else(|e| e.into_inner()) = Some(exc);
             }
+            *self.stored.lock().unwrap_or_else(|e| e.into_inner()) = secret.clone();
             live.secret = secret;
         }
         live.access = Some(tokens.access_token.clone());
@@ -385,7 +398,7 @@ mod tests {
         // Второй запрос — тот же access, без похода за новым.
         assert_eq!(account.bearer().await, Ok("a2".into()));
         assert_eq!(saved.lock().unwrap().as_slice(), [secret("r2")]);
-        assert_eq!(account.secret().await, secret("r2"));
+        assert_eq!(account.secret(), secret("r2"));
         assert!(account.warning().is_none());
     }
 

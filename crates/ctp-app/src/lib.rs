@@ -1,3 +1,4 @@
+pub mod account;
 pub mod catalog;
 pub mod claude;
 pub mod codemodel;
@@ -155,6 +156,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
             commands::save_provider,
+            account::account_login,
+            account::account_login_status,
+            account::account_login_cancel,
+            account::account_login_open,
+            account::account_logout,
             commands::delete_provider,
             commands::fetch_models,
             commands::test_provider,

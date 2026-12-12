@@ -20,6 +20,8 @@ pub struct AppShared {
     pub update: Mutex<Option<crate::updates::UpdateInfo>>,
     /// Последняя версия Claude Desktop и фоновое обновление портативного (ADR-033).
     pub desktop: Mutex<crate::installs::DesktopUpdate>,
+    /// Входы через аккаунт: квитанции формы и входы сохранённых провайдеров (ADR-035).
+    pub logins: std::sync::Arc<crate::account::Logins>,
 }
 
 impl AppShared {
@@ -33,6 +35,7 @@ impl AppShared {
             claude: Mutex::new(None),
             update: Mutex::new(None),
             desktop: Mutex::default(),
+            logins: Default::default(),
         }
     }
 }

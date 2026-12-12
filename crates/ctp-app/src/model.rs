@@ -56,6 +56,10 @@ pub struct Config {
     /// Окно сжатия разговора: `400k`, `400000` или `40%`; нет — решает Claude Code (ADR-019).
     #[serde(default)]
     pub compact_window: Option<String>,
+    /// `ext_agent_host_id` для входа в ChatGPT (`urn:uuid:…`): один на компьютер, создаётся при
+    /// первом входе (ADR-035).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
 }
 
 /// Режимы прокси: что идёт через ядро mihomo.
@@ -151,6 +155,7 @@ impl Default for Config {
             proxy: ProxySettings::default(),
             kit_source: None,
             compact_window: None,
+            host_id: None,
         }
     }
 }
@@ -188,6 +193,17 @@ pub struct ProviderRow {
     /// OpenRouter (ADR-029).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bodies: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// Вход через аккаунт вместо ключа (ADR-035): `chatgpt` | `copilot`. Сам токен — в
+    /// Credential Manager под ID провайдера.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Кто вошёл — для формы; не секрет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    /// `client_id`, выданный ChatGPT при первом входе (`oaiapp_…`): повторный вход идёт с ним,
+    /// а не регистрирует PGC заново.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_client: Option<String>,
 }
 
 fn default_kind() -> String {
@@ -248,6 +264,10 @@ pub struct UiProvider {
     pub labels: BTreeMap<String, String>,
     pub windows: BTreeMap<String, u64>,
     pub bodies: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// Вход через аккаунт (ADR-035): вид, кто вошёл, предупреждение о несохранённом токене.
+    pub account: Option<String>,
+    pub account_label: Option<String>,
+    pub account_warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -329,6 +349,9 @@ pub struct SaveProviderInput {
     pub api_key: Option<String>,
     #[serde(default)]
     pub clear_key: bool,
+    /// Квитанция входа через аккаунт (ADR-035): её секрет пишется вместо ключа.
+    #[serde(default)]
+    pub login: Option<String>,
 }
 
 /// Несохранённая форма провайдера для «Загрузить модели» и «Проверить».
@@ -338,6 +361,8 @@ pub struct ProbeInput {
     pub provider: ProviderRow,
     pub original_id: Option<String>,
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub login: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
