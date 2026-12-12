@@ -385,22 +385,14 @@
           <section class="group">
             <h3 class="group-title" data-i18n="settings.groupDesktop"></h3>
             <div class="field">
-              <label for="claudePathInput" data-i18n="settings.claudePath"></label>
-              <div class="key-row">
-                <input id="claudePathInput" spellcheck="false" data-i18n-placeholder="settings.claudePathPlaceholder">
-                <button type="button" id="browseClaudeBtn" class="ghost" data-i18n="settings.browse"></button>
-              </div>
-              <small id="detectedClaude"></small>
-              <small data-i18n="settings.profileNote"></small>
-            </div>
-
-            <div class="field">
-              <span class="field-label" data-i18n="settings.getDesktop"></span>
+              <dl id="desktopVersions" class="version-list" aria-live="polite"></dl>
               <div class="button-row">
                 <button type="button" id="desktopPortableBtn" class="ghost small"></button>
                 <button type="button" id="desktopInstallBtn" class="ghost small"></button>
+                <button type="button" id="desktopCheckBtn" class="ghost small" data-i18n="desktop.check"></button>
               </div>
               <small id="desktopGetHint" aria-live="polite"></small>
+              <small data-i18n="settings.profileNote"></small>
             </div>
 
             <div class="field">
@@ -437,6 +429,15 @@
                 <span data-i18n="settings.artifacts"></span>
               </label>
               <small data-i18n-html="settings.artifactsHint"></small>
+            </div>
+
+            <div class="field">
+              <label for="claudePathInput" data-i18n="settings.claudePath"></label>
+              <div class="key-row">
+                <input id="claudePathInput" spellcheck="false" data-i18n-placeholder="settings.claudePathPlaceholder">
+                <button type="button" id="browseClaudeBtn" class="ghost" data-i18n="settings.browse"></button>
+              </div>
+              <small data-i18n="settings.claudePathHint"></small>
             </div>
 
             <div class="field">
@@ -530,13 +531,16 @@
 
             <div class="field">
               <span class="field-label" data-i18n="update.section"></span>
-              <p id="versionText" class="muted small no-margin"></p>
+              <p id="versionText" class="no-margin" aria-live="polite"></p>
+              <div class="button-row">
+                <button type="button" id="updateNowBtn" class="primary small hidden"></button>
+                <button type="button" id="checkUpdateBtn" class="ghost small" data-i18n="update.check"></button>
+              </div>
               <label class="check">
                 <input id="autoUpdateInput" type="checkbox">
                 <span data-i18n="update.auto"></span>
               </label>
               <small data-i18n="update.autoHint"></small>
-              <div><button type="button" id="checkUpdateBtn" class="ghost small" data-i18n="update.check"></button></div>
             </div>
             </div>
 

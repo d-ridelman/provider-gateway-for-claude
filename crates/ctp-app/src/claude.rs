@@ -8,24 +8,67 @@ use std::process::Command;
 /// Постоянный ID записи в `configLibrary`: Claude видит ту же конфигурацию от запуска к запуску.
 const LIBRARY_ID: &str = "6b1f3c52-7a0e-4f7e-9d4b-c1a0de9a7e3d";
 
+/// Claude для «Открыть Claude»: свой путь человека, иначе самый свежий из установленного и
+/// портативного; при равных версиях — установленный (ADR-033).
 pub fn detect(config: &Config) -> Option<PathBuf> {
-    if let Some(path) = config
-        .claude_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-    {
-        let path = PathBuf::from(path);
-        let path = if path.is_dir() {
-            path.join("claude.exe")
-        } else {
-            path
-        };
-        if path.is_file() {
-            return Some(path);
-        }
-    }
+    own_path(config).or_else(|| newest(installed_auto(), crate::installs::portable_desktop()))
+}
 
+/// Свой путь, иначе установленный Claude (не портативный): «Обычный Claude» (ADR-031) и
+/// возврат реестра установленному после портативного.
+pub fn installed(config: &Config) -> Option<PathBuf> {
+    own_path(config).or_else(installed_auto)
+}
+
+/// Путь из настроек (загрузка конфига и «Сохранить»). Путь внутри папки портативного —
+/// закреплённая старой «Скачать портативный» версия, а не выбор (ADR-033): после обновления
+/// её папки нет, а самый свежий портативный и так берётся сам.
+pub fn own_claude_path(path: Option<&str>) -> Option<String> {
+    path.map(str::trim)
+        .filter(|p| !p.is_empty() && !crate::installs::is_portable_desktop(Path::new(p)))
+        .map(str::to_string)
+}
+
+/// «Открыть Claude» берёт свой путь из настроек (он есть и ведёт к `claude.exe`).
+pub fn uses_own_path(config: &Config) -> bool {
+    own_path(config).is_some()
+}
+
+fn own_path(config: &Config) -> Option<PathBuf> {
+    let path = PathBuf::from(config.claude_path.as_deref().map(str::trim)?);
+    let path = if path.is_dir() {
+        path.join("claude.exe")
+    } else {
+        path
+    };
+    path.is_file().then_some(path)
+}
+
+/// Версия Claude по папке его exe (`app-19.9903.1` или пакет MSIX), без `app-`.
+pub fn exe_version(exe: &Path) -> Option<String> {
+    let folder = crate::ruui::version_folder(exe.parent()?).ok()?;
+    Some(folder.trim_start_matches("app-").to_string())
+}
+
+/// `b` новее `a`: версии сравниваются числами, хвостовые нули не в счёт (`19.9903.1.0` из
+/// MSIX — та же `19.9903.1`).
+pub fn newer(b: &str, a: &str) -> bool {
+    version_key(b) > version_key(a)
+}
+
+fn newest(installed: Option<PathBuf>, portable: Option<PathBuf>) -> Option<PathBuf> {
+    let (Some(installed), Some(portable)) = (&installed, &portable) else {
+        return installed.or(portable);
+    };
+    // Версию установленного не узнать (заглушка Squirrel, `Programs`) — как раньше, он.
+    match (exe_version(installed), exe_version(portable)) {
+        (Some(i), Some(p)) if newer(&p, &i) => Some(portable.clone()),
+        _ => Some(installed.clone()),
+    }
+}
+
+/// Установленный Claude: Squirrel (новейшая `app-*`), `Programs`, MSIX — первый найденный.
+fn installed_auto() -> Option<PathBuf> {
     let local = local_appdata()?;
     let base = PathBuf::from(&local).join("AnthropicClaude");
     let mut versions: Vec<(Vec<u64>, PathBuf)> = Vec::new();
@@ -60,10 +103,15 @@ pub fn detect(config: &Config) -> Option<PathBuf> {
 }
 
 fn version_key(name: &str) -> Vec<u64> {
-    name.trim_start_matches("app-")
+    let mut key: Vec<u64> = name
+        .trim_start_matches("app-")
         .split('.')
         .filter_map(|part| part.parse().ok())
-        .collect()
+        .collect();
+    while key.len() > 1 && key.last() == Some(&0) {
+        key.pop();
+    }
+    key
 }
 
 /// Копия установленной версии: с русским переводом или без него (тогда в ней только
@@ -1099,7 +1147,10 @@ pub fn repair_registry(config: &Config) {
         return;
     };
     let copies = base.join("claude-ru");
-    if let (true, Some(original)) = (copies.is_dir(), detect(config)) {
+    // Ключи — установленному, а портативному, только если установленного нет: самый свежий
+    // (`detect`) мог бы оказаться портативным при установленном рядом (ADR-033).
+    let original = installed(config).or_else(crate::installs::portable_desktop);
+    if let (true, Some(original)) = (copies.is_dir(), original) {
         repair_for(&copies, &original, None);
     }
     if let Some(home) = crate::installs::desktop_home().filter(|home| home.is_dir()) {
@@ -1135,8 +1186,7 @@ fn forget_portable_later(home: PathBuf) {
 /// След портативного Claude в реестре: если установлен обычный Claude — ключи
 /// возвращаются ему (как после русской копии), иначе убираются совсем.
 pub(crate) fn forget_portable(home: &Path, before: Option<&Before>) {
-    let installed =
-        detect(&Config::default()).filter(|exe| !crate::installs::is_portable_desktop(exe));
+    let installed = installed(&Config::default());
     match installed {
         Some(installed) => repair_for(home, &installed, before),
         #[cfg(windows)]
@@ -1369,6 +1419,27 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_newest_claude_wins_and_the_installed_one_wins_a_tie() {
+        let msix = PathBuf::from(
+            r"C:\Program Files\WindowsApps\Claude_19.9903.1.0_x64__pzs8sxrjxfjjc\app\claude.exe",
+        );
+        let old = PathBuf::from(r"C:\x\claude-desktop\app-18.19841.1\claude.exe");
+        let same = PathBuf::from(r"C:\x\claude-desktop\app-19.9903.1\claude.exe");
+        let fresh = PathBuf::from(r"C:\x\claude-desktop\app-19.10000.0\claude.exe");
+        let stub = PathBuf::from(r"C:\x\AnthropicClaude\claude.exe");
+        let pick = |a: &PathBuf, b: &PathBuf| newest(Some(a.clone()), Some(b.clone())).unwrap();
+        assert_eq!(pick(&msix, &old), msix, "the owner's machine, 12.12.2026");
+        assert_eq!(pick(&msix, &fresh), fresh);
+        assert_eq!(pick(&msix, &same), msix);
+        // Версию заглушки Squirrel не узнать: как раньше, установленный.
+        assert_eq!(pick(&stub, &fresh), stub);
+        assert_eq!(newest(None, Some(old.clone())), Some(old));
+        assert_eq!(newest(Some(msix.clone()), None), Some(msix));
+        assert!(newer("19.9903.2", "19.9903.1.0"));
+        assert!(!newer("19.9903.1", "19.9903.1.0"));
+    }
+
     /// Портативный Claude Desktop из `PGC_LIVE_HOME` (его кладёт `live_portable_downloads`) в
     /// изолированном профиле, с `--proxy-server` на свой слушатель: идут ли через него
     /// запросы. Окно Claude откроется на ~30 с; закрываются только процессы из портативной
@@ -1417,6 +1488,7 @@ mod tests {
             log_path: String::new(),
             claude: None,
             update: None,
+            desktop: Default::default(),
         };
         let dir = std::path::PathBuf::from(&home);
         let result = launch(&config, &status, &dir).unwrap();
@@ -1729,6 +1801,7 @@ mod tests {
             log_path: String::new(),
             claude: None,
             update: None,
+            desktop: Default::default(),
         };
         let mut config = crate::model::Config::default();
         // Без серверной проверки auto mode: её не делает ни один провайдер шлюза.
@@ -1796,6 +1869,7 @@ mod tests {
             log_path: String::new(),
             claude: None,
             update: None,
+            desktop: Default::default(),
         };
         let inherited = [
             "ANTHROPIC_API_KEY",
@@ -1881,6 +1955,7 @@ mod tests {
             log_path: String::new(),
             claude: None,
             update: None,
+            desktop: Default::default(),
         };
         let config = Config {
             code_dir: Some(var("CTP_CODE_DIR")),
@@ -2040,6 +2115,7 @@ mod tests {
             log_path: String::new(),
             claude: None,
             update: None,
+            desktop: Default::default(),
         }
     }
 

@@ -212,6 +212,7 @@ pub fn status(shared: &AppShared) -> UiStatus {
     let config = { shared.config.lock().unwrap().clone() };
     let claude = shared.claude.lock().unwrap().clone();
     let update = shared.update.lock().unwrap().clone();
+    let desktop = shared.desktop.lock().unwrap().clone();
     let mut runtime = shared.runtime.lock().unwrap();
     if runtime
         .as_ref()
@@ -228,6 +229,7 @@ pub fn status(shared: &AppShared) -> UiStatus {
             log_path: shared.config_dir.join("gateway.log").display().to_string(),
             claude,
             update,
+            desktop,
         },
         None => UiStatus {
             running: false,
@@ -237,6 +239,7 @@ pub fn status(shared: &AppShared) -> UiStatus {
             log_path: shared.config_dir.join("gateway.log").display().to_string(),
             claude,
             update,
+            desktop,
         },
     }
 }

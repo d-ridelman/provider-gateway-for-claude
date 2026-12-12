@@ -220,10 +220,7 @@ pub fn save_settings(
     // Сначала на диск, потом в память: при ошибке записи всё остаётся как было.
     let mut next = config.clone();
     next.port = port;
-    next.claude_path = input
-        .claude_path
-        .map(|path| path.trim().to_string())
-        .filter(|path| !path.is_empty());
+    next.claude_path = crate::claude::own_claude_path(input.claude_path.as_deref());
     next.russian_ui = input.russian_ui;
     next.builtin_browser = input.builtin_browser;
     next.artifacts = input.artifacts;
@@ -345,7 +342,9 @@ pub async fn launch_claude(
     .await
     .map_err(|exc| exc.to_string())?;
     // Самопроверка — заново, копию launch уже собрал.
-    std::thread::spawn(move || crate::upkeep::check_into(&app, &config, &dir, false));
+    std::thread::spawn(move || {
+        crate::upkeep::check_into(&app, &config, &dir, false, crate::upkeep::Fetch::Check)
+    });
     result
 }
 
@@ -706,14 +705,22 @@ pub async fn pick_folder(app: tauri::AppHandle, start: Option<String>) -> Option
         .map(|path| path.display().to_string())
 }
 
-/// «Проверить обновления»: результат запоминается для статуса окна.
+/// «Проверить сейчас»: новая версия PGC (результат — в статус окна и трей) и заодно свежесть
+/// Claude Desktop — фоном, её итог окно видит в статусе (ADR-033).
 #[tauri::command]
 pub async fn check_update(
     app: tauri::AppHandle,
     shared: State<'_, AppShared>,
 ) -> Result<Option<crate::updates::UpdateInfo>, String> {
+    let auto = shared.config.lock().unwrap().auto_update;
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(exc) = crate::installs::refresh_desktop(&handle, auto).await {
+            tracing::info!(error = %format!("{exc:#}"), "Claude Desktop check failed");
+        }
+    });
     let found = crate::updates::check(&app).await?;
-    *shared.update.lock().unwrap() = found.clone();
+    crate::updates::found(&app, found.clone());
     Ok(found)
 }
 
@@ -753,10 +760,10 @@ fn progress_to(
 /// Одна загрузка каждого вида за раз: повторный клик не запускает вторую.
 static DOWNLOADING: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
-struct Busy(&'static str);
+pub(crate) struct Busy(&'static str);
 
 impl Busy {
-    fn take(id: &'static str) -> Result<Self, String> {
+    pub(crate) fn take(id: &'static str) -> Result<Self, String> {
         let mut list = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
         if list.contains(&id) {
             return Err(tr!("Уже скачивается", "Already downloading"));
@@ -810,31 +817,21 @@ pub async fn download_desktop(
 ) -> Result<Downloaded, String> {
     let _busy = Busy::take("desktop")?;
     let progress = progress_to(&app, "desktop");
-    let result = crate::installs::get_desktop(portable, &progress)
+    let message = crate::installs::get_desktop(portable, &progress)
         .await
         .map_err(|exc| format!("{exc:#}"))?;
-    let mut config = shared.config.lock().unwrap();
-    let mut next = config.clone();
-    if let Some(exe) = &result.exe {
-        next.claude_path = Some(exe.display().to_string());
-    } else if next
-        .claude_path
-        .as_deref()
-        .is_some_and(|path| crate::installs::is_portable_desktop(std::path::Path::new(path)))
-    {
-        // Поставили обычный Claude — «Открыть Claude» берёт его, а не портативный.
-        next.claude_path = None;
-    }
-    store::save(&shared.config_dir, &next).map_err(|exc| exc.to_string())?;
-    *config = next;
+    // Путь не закрепляется: «Открыть Claude» сам берёт самый свежий Claude (ADR-033).
+    let config = shared.config.lock().unwrap();
     let ui = store::ui_config(&config, &shared.config_dir);
     let check = config.clone();
     drop(config);
     // Новый Claude — новые правила моделей и самопроверка.
     let dir = shared.config_dir.clone();
-    std::thread::spawn(move || crate::upkeep::check_into(&app, &check, &dir, true));
+    std::thread::spawn(move || {
+        crate::upkeep::check_into(&app, &check, &dir, true, crate::upkeep::Fetch::Check)
+    });
     Ok(Downloaded {
-        message: result.message,
+        message,
         config: ui,
     })
 }

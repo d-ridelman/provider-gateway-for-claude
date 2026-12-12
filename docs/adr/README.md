@@ -61,3 +61,5 @@
 | [030](030-provider-defaults-and-ollama-window.md) | Свои настройки OpenCode, OpenRouter и Ollama по адресу; окно Ollama проверяется до отправки | Accepted |
 | [031](031-regular-claude-through-the-vpn.md) | Обычный Claude через VPN PGC; браузер через VPN на время входа | Accepted |
 | [032](032-subscription-dns-and-tun-leaks.md) | DNS из подписки в TUN; DNS и IPv6 не идут мимо TUN | Accepted |
+| [033](033-newest-claude-and-portable-updates.md) | «Открыть Claude» берёт самый свежий Claude; портативный обновляется фоном | Accepted |
+| [034](034-pgc-update-notice-and-portable.md) | Новая версия PGC: трей и уведомление; портативный обновляет свой exe | Accepted |

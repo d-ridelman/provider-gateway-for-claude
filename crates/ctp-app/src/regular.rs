@@ -83,7 +83,7 @@ fn is_packaged(exe: &Path) -> bool {
 }
 
 fn target(config: &Config) -> Result<Target, String> {
-    let exe = crate::claude::detect(config)
+    let exe = crate::claude::installed(config)
         .or_else(crate::installs::portable_desktop)
         .ok_or_else(|| {
             tr!(

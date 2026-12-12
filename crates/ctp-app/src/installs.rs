@@ -43,14 +43,30 @@ pub struct Installed {
     pub desktop_portable_exe: Option<String>,
     /// Установленный обычным способом Claude Desktop (не портативный), если есть.
     pub desktop_installed: Option<String>,
+    /// Его версия (`None` — не узнать: заглушка Squirrel, `Programs`).
+    pub desktop_installed_version: Option<String>,
+    /// Какой Claude запустит «Открыть Claude»: `own` (свой путь), `installed` или `portable`.
+    pub desktop_used: Option<&'static str>,
+    pub desktop_used_version: Option<String>,
 }
 
-pub fn installed() -> Installed {
+pub fn installed(config: &crate::model::Config) -> Installed {
     let desktop = portable_desktop();
+    let installed = crate::claude::installed(&crate::model::Config::default());
+    let used = crate::claude::detect(config);
     Installed {
-        desktop_installed: crate::claude::detect(&crate::model::Config::default())
-            .filter(|exe| !is_portable_desktop(exe))
-            .map(|exe| exe.display().to_string()),
+        desktop_used: used.as_deref().map(|exe| {
+            if crate::claude::uses_own_path(config) {
+                "own"
+            } else if is_portable_desktop(exe) {
+                "portable"
+            } else {
+                "installed"
+            }
+        }),
+        desktop_used_version: used.as_deref().and_then(crate::claude::exe_version),
+        desktop_installed_version: installed.as_deref().and_then(crate::claude::exe_version),
+        desktop_installed: installed.map(|exe| exe.display().to_string()),
         code_portable: portable_code().and_then(|_| read_version(&code_home()?)),
         desktop_portable: desktop.as_ref().and_then(|exe| version_of_app(exe)),
         desktop_portable_exe: desktop.map(|exe| exe.display().to_string()),
@@ -372,19 +388,10 @@ fn version_of_app(exe: &Path) -> Option<String> {
     name.strip_prefix("app-").map(str::to_string)
 }
 
-/// Итог скачивания Desktop: что сказать и (портативно) путь к новому `claude.exe`.
-pub struct DesktopResult {
-    pub message: String,
-    pub exe: Option<PathBuf>,
-}
-
 /// Портативно: полный nupkg → `lib/net45/*` в `app-<версия>`; старые версии убираются,
 /// если не заняты. Иначе — официальный установщик (Squirrel ставит в
 /// `%LOCALAPPDATA%\AnthropicClaude` и сам открывает Claude в обычном профиле).
-pub async fn get_desktop(
-    portable: bool,
-    progress: download::Progress<'_>,
-) -> Result<DesktopResult> {
+pub async fn get_desktop(portable: bool, progress: download::Progress<'_>) -> Result<String> {
     download::vpn_ready(
         ctp_gateway::proxy::current().as_deref(),
         crate::mihomo::running(),
@@ -394,10 +401,7 @@ pub async fn get_desktop(
         .map_err(download::through_vpn)
 }
 
-async fn get_desktop_with(
-    portable: bool,
-    progress: download::Progress<'_>,
-) -> Result<DesktopResult> {
+async fn get_desktop_with(portable: bool, progress: download::Progress<'_>) -> Result<String> {
     let home = desktop_home().context("no AppData\\Local")?;
     let staging = home.join("downloads");
     if !portable {
@@ -415,13 +419,10 @@ async fn get_desktop_with(
         };
         let _ = std::fs::remove_dir_all(&staging);
         result?;
-        return Ok(DesktopResult {
-            message: tr!(
-                "Claude Desktop установлен в обычном месте",
-                "Claude Desktop installed in the usual place"
-            ),
-            exe: None,
-        });
+        return Ok(tr!(
+            "Claude Desktop установлен в обычном месте",
+            "Claude Desktop installed in the usual place"
+        ));
     }
     let client = download::client()?;
     let release = latest_desktop(&client).await?;
@@ -441,15 +442,126 @@ async fn get_desktop_with(
     })
     .await?;
     let _ = std::fs::remove_dir_all(&staging);
-    let exe = unpacked?;
-    let shown = exe.display();
-    Ok(DesktopResult {
-        message: tr!(
-            "Портативный Claude Desktop {version} готов: {shown}",
-            "Portable Claude Desktop {version} is ready: {shown}"
-        ),
-        exe: Some(exe),
-    })
+    let shown = unpacked?.display().to_string();
+    Ok(tr!(
+        "Портативный Claude Desktop {version} готов: {shown}",
+        "Portable Claude Desktop {version} is ready: {shown}"
+    ))
+}
+
+/// Свежесть Claude Desktop для окна (ADR-033): последняя версия у Anthropic и фоновое
+/// обновление портативного.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdate {
+    /// Последняя версия в `RELEASES`; `None` — ещё не проверяли.
+    pub latest: Option<String>,
+    /// Проверка идёт сейчас.
+    pub checking: bool,
+    /// Какую версию портативного качает фон сейчас.
+    pub downloading: Option<String>,
+    pub done: u64,
+    pub total: Option<u64>,
+    /// Последняя ошибка фона (проверка или скачивание).
+    pub error: Option<String>,
+    /// Растёт, когда фон обновил портативный: окно перечитывает настройки.
+    pub generation: u32,
+}
+
+/// Обновлять ли портативный фоном: он есть, старше последней, и установленного этой версии
+/// нет — иначе «Открыть Claude» и так возьмёт установленный, а 300 МБ ушли бы зря.
+/// `installed`: `None` — его нет; `Some(None)` — есть, но версию не узнать (заглушка Squirrel,
+/// `Programs`): такой «Открыть Claude» берёт вместо портативного (`claude::newest`).
+pub fn portable_due(
+    portable: Option<&str>,
+    installed: Option<&Option<String>>,
+    latest: &str,
+) -> bool {
+    use crate::claude::newer;
+    let installed_behind = match installed {
+        None => true,
+        Some(None) => false,
+        Some(Some(version)) => newer(latest, version),
+    };
+    portable.is_some_and(|p| newer(latest, p)) && installed_behind
+}
+
+fn desktop_state(app: &tauri::AppHandle, change: impl FnOnce(&mut DesktopUpdate)) {
+    use tauri::Manager;
+    let shared = app.state::<crate::state::AppShared>();
+    change(&mut shared.desktop.lock().unwrap_or_else(|p| p.into_inner()));
+}
+
+/// Последняя версия Claude Desktop, а с `update_portable` — и обновление портативного по
+/// `portable_due`. Итог и ход скачивания — в `AppShared::desktop`.
+pub async fn refresh_desktop(app: &tauri::AppHandle, update_portable: bool) -> Result<()> {
+    desktop_state(app, |d| d.checking = true);
+    let result = refresh_desktop_with(app, update_portable).await;
+    // `downloading` снимает только прогон, который качал: второй (кнопка во время фона) иначе
+    // стёр бы ход чужого скачивания.
+    desktop_state(app, |d| {
+        d.checking = false;
+        d.error = result.as_ref().err().map(|exc| format!("{exc:#}"));
+    });
+    result
+}
+
+async fn refresh_desktop_with(app: &tauri::AppHandle, update_portable: bool) -> Result<()> {
+    download::vpn_ready(
+        ctp_gateway::proxy::current().as_deref(),
+        crate::mihomo::running(),
+    )?;
+    let latest = latest_desktop(&download::client()?)
+        .await
+        .map_err(download::through_vpn)?
+        .version;
+    desktop_state(app, |d| {
+        d.latest = Some(latest.clone());
+        d.checking = false;
+    });
+    let portable = portable_desktop().and_then(|exe| version_of_app(&exe));
+    let config = {
+        use tauri::Manager;
+        let shared = app.state::<crate::state::AppShared>();
+        let config = shared.config.lock().unwrap_or_else(|p| p.into_inner());
+        config.clone()
+    };
+    // Свой путь — «Открыть Claude» портативный не берёт, качать его незачем.
+    if !update_portable || crate::claude::uses_own_path(&config) {
+        return Ok(());
+    }
+    let installed = crate::claude::installed(&crate::model::Config::default())
+        .map(|exe| crate::claude::exe_version(&exe));
+    if !portable_due(portable.as_deref(), installed.as_ref(), &latest) {
+        return Ok(());
+    }
+    // Кнопка уже качает Claude — фон не мешает ей и попробует в следующий раз.
+    let Ok(_busy) = crate::commands::Busy::take("desktop") else {
+        return Ok(());
+    };
+    tracing::info!(from = ?portable, to = %latest, "updating the portable Claude Desktop");
+    desktop_state(app, |d| {
+        d.downloading = Some(latest.clone());
+        (d.done, d.total) = (0, None);
+    });
+    let handle = app.clone();
+    let progress = move |done: u64, total: Option<u64>| {
+        desktop_state(&handle, |d| (d.done, d.total) = (done, total))
+    };
+    let result = get_desktop(true, &progress).await;
+    desktop_state(app, |d| d.downloading = None);
+    let message = result?;
+    tracing::info!(%message, "portable Claude Desktop updated");
+    desktop_state(app, |d| d.generation += 1);
+    // Новая версия — новая русская копия заранее, как после кнопки, но без окна проверки
+    // claude.ai: человека рядом может не быть.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        use tauri::Manager;
+        let dir = app.state::<crate::state::AppShared>().config_dir.clone();
+        crate::upkeep::check_into(&app, &config, &dir, true, crate::upkeep::Fetch::Watch);
+    });
+    Ok(())
 }
 
 /// Распаковка во временную папку и rename: незаконченная версия не видна `portable_desktop`.
@@ -579,9 +691,8 @@ mod tests {
             .unwrap();
         println!("{}", String::from_utf8_lossy(&version.stdout));
         assert!(version.status.success());
-        let desktop = get_desktop(true, &quiet).await.unwrap();
-        println!("{}", desktop.message);
-        let exe = desktop.exe.unwrap();
+        println!("{}", get_desktop(true, &quiet).await.unwrap());
+        let exe = portable_desktop().unwrap();
         assert!(is_portable_desktop(&exe));
         assert!(
             exe.parent()
@@ -590,7 +701,20 @@ mod tests {
                 .join("app.asar")
                 .is_file()
         );
-        assert_eq!(portable_desktop().unwrap(), exe);
+    }
+
+    #[test]
+    fn the_portable_is_updated_only_when_nothing_newer_is_there() {
+        // Машина владельца 12.12.2026: MSIX уже последний — портативный не качаем.
+        let msix = Some("19.9903.1.0".to_string());
+        assert!(!portable_due(Some("18.19841.1"), Some(&msix), "19.9903.1"));
+        assert!(portable_due(Some("18.19841.1"), None, "19.9903.1"));
+        let old = Some("18.20000.0".to_string());
+        assert!(portable_due(Some("18.19841.1"), Some(&old), "19.9903.1"));
+        // Версию установленного не узнать — «Открыть Claude» берёт его, портативный не качаем.
+        assert!(!portable_due(Some("18.19841.1"), Some(&None), "19.9903.1"));
+        assert!(!portable_due(Some("19.9903.1"), None, "19.9903.1"));
+        assert!(!portable_due(None, None, "19.9903.1"));
     }
 
     #[test]

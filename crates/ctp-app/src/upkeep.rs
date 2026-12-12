@@ -558,8 +558,9 @@ pub fn prepare(config: &Config, config_dir: &Path) -> bool {
     changed
 }
 
-/// Полная самопроверка; с `build_copy` заодно собирает русскую копию заранее.
-pub fn check(config: &Config, config_dir: &Path, build_copy: bool) -> Check {
+/// Полная самопроверка; с `build_copy` заодно собирает русскую копию заранее. `mode` —
+/// кто просит перевод: фон (`Watch`) окно проверки claude.ai не показывает.
+pub fn check(config: &Config, config_dir: &Path, build_copy: bool, mode: Fetch) -> Check {
     let mut check = Check::default();
     let Some(exe) = crate::claude::detect(config) else {
         check.push(
@@ -684,7 +685,7 @@ pub fn check(config: &Config, config_dir: &Path, build_copy: bool) -> Check {
     }
 
     if config.russian_ui {
-        match refresh_translation(config_dir, &app, Fetch::Check) {
+        match refresh_translation(config_dir, &app, mode) {
             Ok(line) => check.push(true, line),
             Err(exc) => check.push(false, format!("{exc:#}")),
         }
@@ -757,7 +758,13 @@ pub fn check(config: &Config, config_dir: &Path, build_copy: bool) -> Check {
 
 /// Самопроверка с записью итога в состояние окна. Одна за раз: повторные клики
 /// «Открыть Claude» не читают 50 МБ параллельно и старый итог не затирает новый.
-pub fn check_into(app: &tauri::AppHandle, config: &Config, config_dir: &Path, build_copy: bool) {
+pub fn check_into(
+    app: &tauri::AppHandle,
+    config: &Config,
+    config_dir: &Path,
+    build_copy: bool,
+    mode: Fetch,
+) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tauri::Manager;
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -772,7 +779,7 @@ pub fn check_into(app: &tauri::AppHandle, config: &Config, config_dir: &Path, bu
         }
     }
     let _release = Release;
-    let result = check(config, config_dir, build_copy);
+    let result = check(config, config_dir, build_copy, mode);
     *app.state::<crate::state::AppShared>()
         .claude
         .lock()
@@ -1410,14 +1417,14 @@ mod tests {
             ..Config::default()
         };
         let started = std::time::Instant::now();
-        let first = check(&config, &dir, false);
+        let first = check(&config, &dir, false, Fetch::Check);
         println!("{} за {:?}", first.version, started.elapsed());
         for item in &first.items {
             println!("  {} {}", if item.ok { "ok " } else { "ERR" }, item.text);
         }
         // Второй раз — без скачивания (версия та же) и из кеша правила.
         let started = std::time::Instant::now();
-        let second = check(&config, &dir, false);
+        let second = check(&config, &dir, false, Fetch::Check);
         println!("повторно за {:?}", started.elapsed());
         // Копия без перевода: своя строка вкладки Code (ADR-026).
         let plain = Config {
@@ -1425,7 +1432,7 @@ mod tests {
             ..config
         };
         let started = std::time::Instant::now();
-        let third = check(&plain, &dir, false);
+        let third = check(&plain, &dir, false, Fetch::Check);
         println!("без перевода за {:?}", started.elapsed());
         for item in &third.items {
             println!("  {} {}", if item.ok { "ok " } else { "ERR" }, item.text);

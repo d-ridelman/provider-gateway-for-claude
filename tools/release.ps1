@@ -46,8 +46,13 @@ if ($ownKey) {
     $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [System.Net.NetworkCredential]::new('', $secure).Password
 }
 
+$portable = Join-Path $root 'dist\Provider Gateway for Claude.exe'
 try {
     & (Join-Path $root 'build-app.ps1') -Installer
+    # The portable exe replaces itself on update, not through the installer (ADR-034): it needs
+    # its own updater signature, bound to this version.
+    & npx --yes @tauri-apps/cli@2.12.6 signer sign --app-version $version $portable
+    if ($LASTEXITCODE -ne 0) { throw "signing the portable exe failed ($LASTEXITCODE)" }
 } finally {
     # Drop only what this script loaded; a key the caller set stays theirs.
     if ($ownKey) {
@@ -69,7 +74,9 @@ New-Item -ItemType Directory -Force $out | Out-Null
 $assetName = "Provider-Gateway-for-Claude_${version}_x64-setup.exe"
 Copy-Item $setup.FullName (Join-Path $out $assetName) -Force
 Copy-Item $sig (Join-Path $out "$assetName.sig") -Force
-Copy-Item (Join-Path $root 'dist\Provider Gateway for Claude.exe') (Join-Path $out "Provider-Gateway-for-Claude_${version}_x64-portable.exe") -Force
+$portableName = "Provider-Gateway-for-Claude_${version}_x64-portable.exe"
+Copy-Item $portable (Join-Path $out $portableName) -Force
+Copy-Item "$portable.sig" (Join-Path $out "$portableName.sig") -Force
 
 $latest = [ordered]@{
     version   = $version
@@ -79,6 +86,11 @@ $latest = [ordered]@{
         'windows-x86_64' = [ordered]@{
             signature = (Get-Content $sig -Raw).Trim()
             url       = "https://github.com/$Repo/releases/download/$tag/$assetName"
+        }
+        # The portable exe updates itself with this entry (updates.rs, PORTABLE_TARGET).
+        'windows-x86_64-portable' = [ordered]@{
+            signature = (Get-Content "$portable.sig" -Raw).Trim()
+            url       = "https://github.com/$Repo/releases/download/$tag/$portableName"
         }
     }
 }

@@ -2110,6 +2110,7 @@ mod tests {
             log_path: String::new(),
             claude: None,
             update: None,
+            desktop: Default::default(),
         };
         // Подпапка: подключается корень.
         let facts = facts(&config, &status, &dir.join("src"));
@@ -2207,6 +2208,7 @@ mod tests {
             log_path: String::new(),
             claude: None,
             update: None,
+            desktop: Default::default(),
         };
         let f = super::facts(&config, &status, &repo);
         assert!(

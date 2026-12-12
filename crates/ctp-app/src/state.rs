@@ -18,6 +18,8 @@ pub struct AppShared {
     pub claude: Mutex<Option<crate::upkeep::Check>>,
     /// Найденная более новая версия (`updates::spawn_auto_check` или «Проверить»).
     pub update: Mutex<Option<crate::updates::UpdateInfo>>,
+    /// Последняя версия Claude Desktop и фоновое обновление портативного (ADR-033).
+    pub desktop: Mutex<crate::installs::DesktopUpdate>,
 }
 
 impl AppShared {
@@ -30,6 +32,7 @@ impl AppShared {
             fallback_port: AtomicU16::new(0),
             claude: Mutex::new(None),
             update: Mutex::new(None),
+            desktop: Mutex::default(),
         }
     }
 }

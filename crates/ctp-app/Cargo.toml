@@ -40,6 +40,7 @@ tar = { version = "0.4", default-features = false }
 yaml_serde = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
 windows-registry.workspace = true
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

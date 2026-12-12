@@ -50,7 +50,7 @@ const el = Object.fromEntries(
     "formSubtitle", "formKindBadge", "formKeyBadge", "idInput", "nameInput", "kindInput", "baseInput",
     "keyInput", "keyHint", "clearKeyBtn", "modelsInput", "maxEffortInput", "defaultEffortInput",
     "aliasBox", "aliasList", "windowBox", "windowList", "bodyBox", "bodyList", "deleteBtn", "formNotice", "settingsPanel", "portInput", "languageInput",
-    "claudePathInput", "codeDirInput", "compactWindowInput", "launchCodeBtn", "launchRegularBtn", "detectedClaude", "tokenInput", "russianInput",
+    "claudePathInput", "codeDirInput", "compactWindowInput", "launchCodeBtn", "launchRegularBtn", "tokenInput", "russianInput",
     "builtinBrowserInput", "artifactsInput", "coworkModeInput", "coworkModeHint",
     "claudeState", "claudeStateText", "langBtn", "themeBtn", "themeInput",
     "russianFileHint", "claudeWarn", "claudeCheckList", "startBtn", "stopBtn", "launchBtn", "modelCount",
@@ -58,7 +58,7 @@ const el = Object.fromEntries(
     "testBtn", "pickerBox", "pickerFilter", "pickerCount", "pickerList", "dialog", "dialogTitle",
     "dialogText", "dialogOk", "dialogCancel", "dialogAlt", "dialogCheckRow", "dialogCheck", "dialogCheckText",
     "updateBtn", "versionText", "autoUpdateInput", "checkUpdateBtn", "roleSonnet", "roleBackup", "roleCritic",
-    "desktopPortableBtn", "desktopInstallBtn", "desktopGetHint", "codeFound",
+    "desktopPortableBtn", "desktopInstallBtn", "desktopCheckBtn", "desktopGetHint", "desktopVersions", "updateNowBtn", "codeFound",
     "codePortableInput", "codePortableBtn", "codeInstallBtn", "codeGetHint",
     "proxyBtn", "proxyChip", "proxyChipText", "proxyPanel", "proxyError", "proxyCoreLine", "proxyCoreBtn",
     "proxyCoreHint", "subList", "subForm", "subNameInput", "subUrlInput", "subIntervalInput", "subAddBtn",
@@ -258,10 +258,39 @@ function renderStatus() {
   el.launchBtn.disabled = launching || !ready;
   if (!launchingCode) el.launchCodeBtn.disabled = !ready;
   el.modelCount.textContent = t("models.total", { count: status?.models?.length ?? 0 });
-  const update = status?.update;
-  el.updateBtn.classList.toggle("hidden", !update);
-  if (update && !installingUpdate) el.updateBtn.textContent = t("update.button", { version: update.version });
+  renderUpdate();
   renderClaudeCheck();
+  renderDesktop();
+}
+
+// A new PGC: the button in the title bar and the line in "PGC updates" (ADR-034).
+function renderUpdate() {
+  const update = state.status?.update;
+  for (const button of [el.updateBtn, el.updateNowBtn]) {
+    button.classList.toggle("hidden", !update);
+    if (update && !installingUpdate) {
+      button.textContent = t(update.manual ? "update.manualButton" : "update.button", { version: update.version });
+    }
+  }
+  if (!state.config) return;
+  el.versionText.textContent = update
+    ? t("update.currentNew", { version: state.config.version, latest: update.version })
+    : t("update.current", { version: state.config.version });
+}
+
+// The background updated the portable Claude: the versions on disk changed, read them again.
+let desktopGeneration = 0;
+async function renderDesktop() {
+  const generation = state.status?.desktop?.generation ?? 0;
+  if (generation !== desktopGeneration) {
+    try {
+      state.config = { ...state.config, ...(await invoke("get_config")) };
+      desktopGeneration = generation;
+    } catch {
+      /* the next poll tries again */
+    }
+  }
+  if (state.config) renderDesktopRow();
 }
 
 function renderProviders() {
@@ -1401,11 +1430,6 @@ function renderSettings() {
   el.compactWindowInput.value = state.config.compactWindow ?? "";
   for (const [role, id, emptyText] of ROLES) fillRole(el[id], state.config.modelRoles?.[role], emptyText);
   el.tokenInput.value = state.config.token;
-  el.detectedClaude.textContent = state.config.detectedClaude
-    ? t("settings.found", { path: state.config.detectedClaude })
-    : t("settings.notFound");
-  // One line with an ellipsis (a long user name would wrap it); the full path on hover.
-  el.detectedClaude.title = state.config.detectedClaude ?? "";
   el.russianInput.checked = !!state.config.russianUi;
   el.builtinBrowserInput.checked = !!state.config.builtinBrowser;
   el.artifactsInput.checked = !!state.config.artifacts;
@@ -1414,30 +1438,105 @@ function renderSettings() {
   // Whether the translation is fine is said by the self-check below; here only "not yet".
   el.russianFileHint.textContent = state.config.russianFile ? "" : t("settings.russianFileMissing");
   el.russianFileHint.classList.toggle("hidden", !!state.config.russianFile);
-  el.versionText.textContent = t("update.current", { version: state.config.version });
+  renderUpdate();
   el.autoUpdateInput.checked = state.config.autoUpdate !== false;
   renderDownloads();
   syncSettingsSave();
+}
+
+// Versions compare as numbers, trailing zeros aside: 19.9903.1.0 (MSIX) is 19.9903.1 (ADR-033).
+function versionKey(version) {
+  const key = String(version ?? "").split(".").map(Number);
+  while (key.length > 1 && key.at(-1) === 0) key.pop();
+  return key;
+}
+// MSIX names its version with four parts: 19.9903.1.0 is shown as 19.9903.1, like the others.
+function shortVersion(version) {
+  return version && /^\d+\.\d+\.\d+\.0$/.test(version) ? version.slice(0, -2) : version;
+}
+// The portable one is worth updating (ADR-033): older than the latest, and no installed Claude
+// of the latest version; not checked yet — only when it is the one that opens.
+function portableDue(got, latest) {
+  if (!got.desktopPortable) return false;
+  if (!latest) return got.desktopUsed === "portable";
+  return isNewer(latest, got.desktopPortable) && (!got.desktopInstalledVersion || isNewer(latest, got.desktopInstalledVersion));
+}
+function isNewer(b, a) {
+  if (!b || !a) return false;
+  const [x, y] = [versionKey(b), versionKey(a)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] ?? -1) !== (y[i] ?? -1)) return (x[i] ?? -1) > (y[i] ?? -1);
+  }
+  return false;
+}
+
+// Claude Desktop: which one Open Claude takes, the versions on disk and at Anthropic, and only
+// the buttons that make sense now.
+function renderDesktopVersions(got, desktop) {
+  const rows = [];
+  const row = (label, text, tone, title) => rows.push([label, text, tone, title]);
+  const kind = { own: "desktop.kindOwn", installed: "desktop.kindInstalled", portable: "desktop.kindPortable" }[got.desktopUsed];
+  if (kind) {
+    const version = got.desktopUsedVersion ? ` ${shortVersion(got.desktopUsedVersion)}` : "";
+    row(t("desktop.used"), `Claude${version} · ${t(kind)}`, "", state.config.detectedClaude ?? "");
+  } else {
+    row(t("desktop.used"), t("desktop.notFound"), "human");
+  }
+  const latest = desktop.latest;
+  const installed = shortVersion(got.desktopInstalledVersion) ?? (got.desktopInstalled ? "?" : null);
+  row(
+    t("desktop.installed"),
+    !installed ? t("desktop.none") : isNewer(latest, installed) ? t("desktop.older", { version: installed }) : installed,
+    "",
+    got.desktopInstalled ?? "",
+  );
+  const portable = got.desktopPortable;
+  const portableText = !portable
+    ? t("desktop.none")
+    : got.desktopUsed !== "portable"
+      ? t("desktop.notUsed", { version: portable })
+      : isNewer(latest, portable) && !desktop.downloading
+        ? t("desktop.older", { version: portable })
+        : portable;
+  row(t("desktop.portable"), portableText, "", got.desktopPortableExe ?? "");
+  const mb = (bytes) => (bytes / 1048576).toFixed(0);
+  if (desktop.downloading) {
+    const args = { version: desktop.downloading, done: mb(desktop.done ?? 0), total: mb(desktop.total ?? 0) };
+    row(t("desktop.latest"), t(desktop.total ? "desktop.updating" : "desktop.updatingUnknown", args), "busy");
+  } else if (desktop.checking) {
+    row(t("desktop.latest"), t("desktop.latestChecking"), "busy");
+  } else if (desktop.error && !latest) {
+    row(t("desktop.latest"), t("desktop.latestFailed", { error: desktop.error }), "bad");
+  } else if (!latest) {
+    row(t("desktop.latest"), t("desktop.latestUnknown"), "");
+  } else if (!got.desktopUsedVersion) {
+    // Nothing to compare with (not found, own path, a stub): the version alone, no verdict.
+    row(t("desktop.latest"), latest, "");
+  } else {
+    const fresh = !isNewer(latest, got.desktopUsedVersion);
+    row(t("desktop.latest"), t(fresh ? "desktop.latestOk" : "desktop.latestNew", { version: latest }), fresh ? "ok" : "human");
+  }
+  el.desktopVersions.replaceChildren(
+    ...rows.flatMap(([label, text, tone, title]) => {
+      const dt = Object.assign(document.createElement("dt"), { textContent: label });
+      const dd = Object.assign(document.createElement("dd"), { className: tone, title: title ?? "" });
+      if (tone === "busy") dd.append(workMark());
+      dd.append(text);
+      return [dt, dd];
+    }),
+  );
 }
 
 // Download rows of Claude Desktop and Claude Code: what is there and what the buttons do.
 // A running download writes its progress into the hint instead (onDownload).
 const downloading = {};
 function renderDownloads() {
+  renderDesktopRow();
   const c = state.config;
   const got = c.installed ?? {};
-  el.desktopPortableBtn.textContent = t(got.desktopPortable ? "settings.unpackUpdate" : "settings.unpack");
-  // Over an existing regular install the button updates it (and asks first).
-  el.desktopInstallBtn.textContent = t(got.desktopInstalled ? "settings.installUpdate" : "settings.install");
   el.codeInstallBtn.textContent = t(c.detectedCode ? "settings.installUpdate" : "settings.install");
   // With the app's VPN on, downloads go through it: say so under both rows.
   const vpn = state.proxy && state.proxy.mode !== "off" ? " " + t("settings.viaVpn") : "";
-  if (!downloading.desktop) {
-    el.desktopGetHint.textContent =
-      (got.desktopPortable
-        ? t("settings.desktopPortableHint", { version: got.desktopPortable })
-        : t("settings.desktopGetHint")) + vpn;
-  }
   el.codeFound.textContent = c.detectedCode
     ? t("settings.codeFound", { path: c.detectedCode })
     : t("settings.codeNotFound");
@@ -1450,6 +1549,51 @@ function renderDownloads() {
       (got.codePortable
         ? t("settings.codePortableHint", { version: got.codePortable })
         : t("settings.codeGetHint")) + vpn;
+  }
+}
+
+// The Claude Desktop row alone: the status poll redraws it without touching the form.
+function renderDesktopRow() {
+  const c = state.config;
+  const got = c.installed ?? {};
+  const desktop = state.status?.desktop ?? {};
+  renderDesktopVersions(got, desktop);
+  const latest = desktop.latest;
+  const portableOld = portableDue(got, latest);
+  const installedVersion = got.desktopInstalledVersion;
+  const installedOld = !!got.desktopInstalled && (!latest || !installedVersion || isNewer(latest, installedVersion));
+  // A button for what is missing or worth updating; an up-to-date or unused one has nothing to do.
+  el.desktopPortableBtn.classList.toggle("hidden", !!got.desktopPortable && !portableOld);
+  el.desktopInstallBtn.classList.toggle("hidden", !!got.desktopInstalled && !installedOld);
+  if (!downloading.desktop) {
+    el.desktopPortableBtn.textContent = !got.desktopPortable
+      ? t("settings.unpack")
+      : latest
+        ? t("settings.unpackUpdateTo", { version: latest })
+        : t("settings.unpackUpdate");
+    // Over an existing regular install the button updates it (and asks first).
+    el.desktopInstallBtn.textContent = !got.desktopInstalled
+      ? t("settings.install")
+      : latest
+        ? t("settings.installUpdateTo", { version: latest })
+        : t("settings.installUpdate");
+  }
+  // The background downloads the portable one: the buttons wait for it.
+  el.desktopPortableBtn.disabled = !!desktop.downloading || !!downloading.desktop;
+  el.desktopInstallBtn.disabled = !!desktop.downloading || !!downloading.desktop;
+  const vpn = state.proxy && state.proxy.mode !== "off" ? " " + t("settings.viaVpn") : "";
+  if (!downloading.desktop) {
+    const used = got.desktopUsed;
+    const hint = desktop.downloading
+      ? "desktop.hintUpdating"
+      : desktop.error && latest
+        ? "desktop.hintFailed"
+        : used === "portable" && portableOld && latest
+        ? "desktop.hintPortableOld"
+        : used === "installed" && installedOld && latest
+          ? "desktop.hintInstalledOld"
+          : "desktop.hint";
+    el.desktopGetHint.textContent = t(hint, { error: desktop.error }) + vpn;
   }
 }
 
@@ -1484,6 +1628,7 @@ async function getClaude(kind, portable) {
   const other = portable ? buttons[1] : buttons[0];
   downloading[kind] = true;
   other.disabled = true;
+  if (kind === "desktop") renderDownloads();
   try {
     await busy(button, t("download.busy"), async () => {
       const result = await invoke(kind === "desktop" ? "download_desktop" : "download_code", { portable });
@@ -1612,7 +1757,14 @@ function bind() {
   $("copyTokenBtn").addEventListener("click", () => copyText(el.tokenInput.value, t("toast.tokenCopied")));
   $("openLogsFolderBtn").addEventListener("click", () => invoke("open_logs").catch((e) => toast(formatError(e), "error")));
   el.updateBtn.addEventListener("click", installUpdate);
-  el.checkUpdateBtn.addEventListener("click", checkUpdate);
+  el.updateNowBtn.addEventListener("click", installUpdate);
+  el.checkUpdateBtn.addEventListener("click", () => checkUpdate());
+  el.desktopCheckBtn.addEventListener("click", () => checkUpdate(el.desktopCheckBtn, true));
+  // "Update to …" in the tray: the window is shown, the update asks here as from the button.
+  window.__TAURI__?.event?.listen("update-requested", async () => {
+    await pollStatus();
+    installUpdate();
+  });
   $("browseClaudeBtn").addEventListener("click", () => browse(el.claudePathInput));
   $("browseCodeBtn").addEventListener("click", () => browse(el.codeDirInput));
   $("projectBtn").addEventListener("click", openProject);
@@ -2176,13 +2328,15 @@ async function launchClaudeCode() {
   }
 }
 
-async function checkUpdate() {
-  await busy(el.checkUpdateBtn, t("update.checking"), async () => {
+// "Check now" asks about PGC; Claude Desktop is checked along in the background, and its row
+// shows the result (ADR-033).
+async function checkUpdate(button = el.checkUpdateBtn, quiet = false) {
+  await busy(button, t("update.checking"), async () => {
     try {
       const found = await invoke("check_update");
       state.status = { ...state.status, update: found };
       renderStatus();
-      toast(found ? t("update.found", { version: found.version }) : t("update.none"), "good");
+      if (!quiet || found) toast(found ? t("update.found", { version: found.version }) : t("update.none"), "good");
     } catch (exc) {
       toast(formatError(exc), "error");
     }
@@ -2194,23 +2348,29 @@ let installingUpdate = false;
 async function installUpdate() {
   const update = state.status?.update;
   if (!update || installingUpdate) return;
+  const text = update.manual ? t("update.manualText") : t("update.confirmText");
   const answer = await ask({
     title: t("update.confirmTitle", { version: update.version }),
-    text: update.notes ? `${t("update.confirmText")}\n\n${update.notes}` : t("update.confirmText"),
-    ok: t("update.install"),
+    text: update.notes ? `${text}\n\n${update.notes}` : text,
+    ok: t(update.manual ? "update.manualOk" : "update.install"),
     cancel: t("dialog.cancel"),
   });
   if (answer.value !== "ok") return;
   installingUpdate = true;
-  el.updateBtn.disabled = true;
-  el.updateBtn.textContent = t("update.installing");
+  for (const button of [el.updateBtn, el.updateNowBtn]) {
+    button.disabled = true;
+    if (!update.manual) button.textContent = t("update.installing");
+  }
   try {
-    await invoke("install_update"); // on success the app restarts and this never returns
+    // On success the app restarts and this never returns; a manual one opens the release page.
+    await invoke("install_update");
+    if (update.manual) toast(t("update.manualOpened"), "good");
   } catch (exc) {
     toast(formatError(exc), "error");
   } finally {
     installingUpdate = false;
     el.updateBtn.disabled = false;
+    el.updateNowBtn.disabled = false;
     renderStatus();
   }
 }

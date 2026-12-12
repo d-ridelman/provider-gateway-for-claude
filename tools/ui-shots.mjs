@@ -83,13 +83,34 @@ const STUB = String.raw`
     },
     codePortable: scenario === "portable",
     detectedCode: scenario === "empty" ? null : "C:\\Users\\user\\.local\\bin\\claude.exe",
-    installed: scenario === "portable"
-      ? { codePortable: "2.1.330", desktopPortable: "6.28899.6", desktopPortableExe: "C:\\Users\\user\\AppData\\Local\\ClaudeProviderGateway\\claude-desktop\\app-6.28899.6\\claude.exe", desktopInstalled: null }
-      : { codePortable: null, desktopPortable: null, desktopPortableExe: null, desktopInstalled: scenario === "empty" ? null : home },
+    installed: installed(),
   });
+  // Claude Desktop on disk (ADR-033): portable only, the owner's machine on 12.12.2026 (a fresh
+  // MSIX and an old portable), the portable updating in the background, or the regular install.
+  const portableExe = (v) => "C:\\Users\\user\\AppData\\Local\\ClaudeProviderGateway\\claude-desktop\\app-" + v + "\\claude.exe";
+  const msix = "C:\\Program Files\\WindowsApps\\Claude_19.9903.1.0_x64__pzs8sxrjxfjjc\\app\\claude.exe";
+  function installed() {
+    if (scenario === "portable") return { codePortable: "2.1.330", desktopPortable: "6.28899.6", desktopPortableExe: portableExe("6.28899.6"), desktopInstalled: null,
+      desktopInstalledVersion: null, desktopUsed: "portable", desktopUsedVersion: "6.28899.6" };
+    if (scenario === "claudeold") return { codePortable: null, desktopPortable: "18.19841.1", desktopPortableExe: portableExe("18.19841.1"), desktopInstalled: msix,
+      desktopInstalledVersion: "19.9903.1.0", desktopUsed: "installed", desktopUsedVersion: "19.9903.1.0" };
+    if (scenario === "claudeupdating") return { codePortable: null, desktopPortable: "18.19841.1", desktopPortableExe: portableExe("18.19841.1"), desktopInstalled: null,
+      desktopInstalledVersion: null, desktopUsed: "portable", desktopUsedVersion: "18.19841.1" };
+    if (scenario === "empty") return { codePortable: null, desktopPortable: null, desktopPortableExe: null, desktopInstalled: null, desktopInstalledVersion: null, desktopUsed: null, desktopUsedVersion: null };
+    return { codePortable: null, desktopPortable: null, desktopPortableExe: null, desktopInstalled: home, desktopInstalledVersion: "6.28899.6", desktopUsed: "installed", desktopUsedVersion: "6.28899.6" };
+  }
+  // The newest Claude at Anthropic and the background update; a new PGC in "update" / "updatemanual".
+  function desktop() {
+    if (scenario === "empty") return { latest: null, checking: false, downloading: null, done: 0, total: null, error: null, generation: 0 };
+    if (scenario === "claudeupdating") return { latest: "19.9903.1", checking: false, downloading: "19.9903.1", done: 125829120, total: 298057491, error: null, generation: 0 };
+    if (scenario === "claudenew") return { latest: "7.1.0", checking: false, downloading: null, done: 0, total: null, error: null, generation: 0 };
+    return { latest: scenario === "claudeold" ? "19.9903.1" : "6.28899.6", checking: false, downloading: null, done: 0, total: null, error: null, generation: 0 };
+  }
+  const update = () => scenario === "update" || scenario === "updatemanual"
+    ? { version: "0.3.0", notes: "Claude Desktop picks the newest version", manual: scenario === "updatemanual" } : null;
   let running = scenario !== "empty";
   const status = () => ({ running, port: 17899, token: cfg().token, models: running ? models() : [], logPath: "C:\\logs\\gateway.log",
-    claude: { version: "6.28899.6", items }, update: null });
+    claude: { version: "6.28899.6", items }, update: update(), desktop: desktop() });
   const delay = scenario === "slow" ? 1500 : 0;
   const fail = (msg) => Promise.reject(msg);
   const handlers = {
@@ -102,7 +123,7 @@ const STUB = String.raw`
     save_settings: () => cfg(), start_gateway: () => { running = true; return status(); }, stop_gateway: () => { running = false; return status(); },
     launch_claude: () => scenario === "error" ? fail("Could not start claude.exe: access denied (stubbed)") : ({ message: "Claude started (PID 4242)", warning: false }),
     launch_claude_code: () => "Claude Code opened", tail_log: () => "2026-11-22T10:00:00Z INFO gateway started port=17899\n".repeat(30),
-    open_logs: () => null, copy_text: () => null, pick_folder: () => null, app_exit: () => null, check_update: () => ({ available: false }),
+    open_logs: () => null, copy_text: () => null, pick_folder: () => null, app_exit: () => null, check_update: () => update(),
     install_update: () => null, win_minimize: () => null, win_toggle_maximize: () => null, win_close: () => null,
     // Downloads: progress events while the answer waits (the "downloading" shot catches the middle).
     download_code: () => downloadStub("code"), download_desktop: () => downloadStub("desktop"),
@@ -385,6 +406,17 @@ add("forcedlight", "settings", [1], ["dark"]);
 add("stale", "main", [0, 1, 2], ["light", "dark"]);
 // Downloads of Claude: portable ones present, a download running, the question before installing.
 add("portable", "settings", [0, 1], ["light", "dark"]);
+// Claude Desktop versions (ADR-033): a fresh MSIX beside an old portable, the portable updating
+// in the background, a new Claude out for the installed one; a new PGC (ADR-034).
+add("claudeold", "settings", [0, 1], ["light", "dark"]);
+add("claudeold", "settings", [1], ["dark"], "en");
+add("claudeupdating", "settings", [0, 1, 2], ["light", "dark"]);
+add("claudeupdating", "settings", [1], ["dark"], "en");
+add("claudenew", "settings", [1], ["light", "dark"]);
+add("update", "settingsbottom", [0, 1], ["light", "dark"]);
+add("update", "settingsbottom", [1], ["light"], "en");
+add("update", "main", [1], ["dark"]);
+add("updatemanual", "settingsbottom", [1], ["dark"], "en");
 add("normal", "downloading", [1], ["light", "dark"], "ru", { settleMs: 900 });
 add("normal", "installask", [1], ["dark"]);
 // Model windows in the provider form: known and unknown, a long ID, an unreadable value.
@@ -622,7 +654,8 @@ if (args.includes("--detect")) {
   const bin = versions.length && path.join(pluginRoot, versions.at(-1), "skills", "impeccable", "scripts", "impeccable.cmd");
   if (!bin || !fs.existsSync(bin)) throw new Error("the Impeccable plugin is not installed: claude plugin enable impeccable@impeccable --scope local");
   const pages = ["normal", "normal&view=settings", "empty", "stale", "warn", "error", "long&view=settings", "forceddark", "forceddark&view=settings", "forcedlight", "normal&lang=en&view=settings",
-    "normal&view=proxy", "vpn&view=proxy", "vpnerror&view=proxy", "vpnlong&view=proxy", "vpn&lang=en&view=proxy", "vpnlogin&view=proxy", "forceddark&view=proxy", "portable&view=settings", "normal&view=project", "kitnonode&view=project", "kitlong&view=project"];
+    "normal&view=proxy", "vpn&view=proxy", "vpnerror&view=proxy", "vpnlong&view=proxy", "vpn&lang=en&view=proxy", "vpnlogin&view=proxy", "forceddark&view=proxy", "portable&view=settings", "normal&view=project", "kitnonode&view=project", "kitlong&view=project",
+    "claudeold&view=settings", "claudeupdating&view=settings", "update&view=settings", "updatemanual&lang=en&view=settings"];
   let failed = 0;
   for (const page of pages) {
     const url = `${base}/?s=${page}`;

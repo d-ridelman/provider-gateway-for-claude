@@ -80,6 +80,8 @@ pub fn run() {
             store::rotate_log(&dir);
             let guard = init_logging(&dir);
             Box::leak(Box::new(guard));
+            // Портативный PGC после замены своего exe (ADR-034): прежний exe больше не нужен.
+            updates::remove_previous_exe();
 
             let config = store::load_or_create(&dir)?;
             i18n::apply(config.language.as_deref());
@@ -134,7 +136,13 @@ pub fn run() {
                 claude::repair_registry(&for_repair);
                 // Перевод и русская копия — заранее, а не в момент «Открыть Claude».
                 // Изолированный запуск (CLAUDE_GATEWAY_HOME) фоном копию не собирает.
-                upkeep::check_into(&handle, &for_repair, &check_dir, !custom);
+                upkeep::check_into(
+                    &handle,
+                    &for_repair,
+                    &check_dir,
+                    !custom,
+                    upkeep::Fetch::Check,
+                );
             });
             // Изолированный запуск (проверки, демо) в сеть за обновлениями не ходит.
             if !custom {

@@ -132,6 +132,14 @@ button { cursor: pointer; }
 .draft-rules li { display: grid; gap: 1px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .draft-rules li::before { content: none; }
 .draft-rules small { color: var(--muted); font-size: var(--fs-xs); }
+/* Claude Desktop: which one opens and which versions there are, label and value on a line. */
+.version-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0 0 10px; font-size: var(--fs-md); }
+.version-list dt { color: var(--muted); }
+.version-list dd { margin: 0; overflow-wrap: anywhere; }
+.version-list .ok { color: var(--accent-text); }
+.version-list .human { color: var(--human-text); }
+.version-list .bad { color: var(--stop-text); }
+.version-list .busy { color: var(--muted); }
 .no-margin { margin: 0; }
 .mono { font-family: var(--mono); }
 .muted { color: var(--muted); }

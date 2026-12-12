@@ -271,6 +271,8 @@ pub struct UiStatus {
     pub claude: Option<crate::upkeep::Check>,
     /// Доступная новая версия программы.
     pub update: Option<crate::updates::UpdateInfo>,
+    /// Последняя версия Claude Desktop и фоновое обновление портативного.
+    pub desktop: crate::installs::DesktopUpdate,
 }
 
 #[derive(Clone, Debug, Serialize)]

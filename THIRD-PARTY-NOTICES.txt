@@ -278,6 +278,7 @@ Carried inside the installer and the portable exe as a separate program (ADR-015
 - tauri-runtime 2.12.4 — Apache-2.0 OR MIT — source: https://github.com/tauri-apps/tauri
 - tauri-runtime-wry 2.12.5 — Apache-2.0 OR MIT — source: https://github.com/tauri-apps/tauri
 - tauri-utils 2.10.4 — Apache-2.0 OR MIT — source: https://github.com/tauri-apps/tauri
+- tauri-winrt-notification 0.8.1 — MIT OR Apache-2.0 — source: https://github.com/tauri-apps/winrt-notification
 - tempfile 3.27.0 — MIT OR Apache-2.0 — source: https://github.com/Stebalien/tempfile
 - tendril 0.5.1 — MIT OR Apache-2.0 — source: https://github.com/servo/html5ever
 - thiserror 2.0.21 — MIT OR Apache-2.0 — source: https://github.com/dtolnay/thiserror
@@ -1108,7 +1109,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------------
-License text 11, used by: arboard 3.7.0, fdeflate 0.3.7, half 2.7.1, image 0.25.10, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.17, raw-window-handle 0.6.2, simdutf8 0.1.5, sync_wrapper 1.0.2, tauri 2.12.7, tauri-codegen 2.7.6, tauri-macros 2.7.6, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-single-instance 2.5.5, tauri-plugin-updater 2.14.1, tauri-runtime 2.12.4, tauri-runtime-wry 2.12.5, tauri-utils 2.10.4, time 0.3.55, time-core 0.1.9, time-macros 0.2.32
+License text 11, used by: arboard 3.7.0, fdeflate 0.3.7, half 2.7.1, image 0.25.10, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.17, raw-window-handle 0.6.2, simdutf8 0.1.5, sync_wrapper 1.0.2, tauri 2.12.7, tauri-codegen 2.7.6, tauri-macros 2.7.6, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-single-instance 2.5.5, tauri-plugin-updater 2.14.1, tauri-runtime 2.12.4, tauri-runtime-wry 2.12.5, tauri-utils 2.10.4, tauri-winrt-notification 0.8.1, time 0.3.55, time-core 0.1.9, time-macros 0.2.32
 
 Apache License
                            Version 2.0, January 2004
@@ -11637,7 +11638,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 186, used by: tauri 2.12.7, tauri-codegen 2.7.6, tauri-macros 2.7.6, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-updater 2.14.1, tauri-runtime 2.12.4, tauri-runtime-wry 2.12.5, tauri-utils 2.10.4
+License text 186, used by: tauri 2.12.7, tauri-codegen 2.7.6, tauri-macros 2.7.6, tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1, tauri-plugin-updater 2.14.1, tauri-runtime 2.12.4, tauri-runtime-wry 2.12.5, tauri-utils 2.10.4, tauri-winrt-notification 0.8.1
 
 MIT License
 
@@ -11711,7 +11712,30 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 189, used by: tempfile 3.27.0
+License text 189, used by: tauri-winrt-notification 0.8.1
+
+SPDXVersion: SPDX-2.1
+DataLicense: CC0-1.0
+PackageName: winrt-notification
+DataFormat: SPDXRef-1
+PackageSupplier: Organization: The Tauri Programme in the Commons Conservancy
+PackageHomePage: https://tauri.app
+PackageLicenseDeclared: Apache-2.0
+PackageLicenseDeclared: MIT
+PackageCopyrightText: 2022-2022, The Tauri Programme in the Commons Conservancy
+PackageSummary: <text>An incomplete wrapper over the WinRT toast api.
+                </text>
+PackageComment: <text>The package includes the following libraries; see
+Relationship information.
+                </text>
+Created: 2019-05-20T09:00:00Z
+PackageDownloadLocation: git://github.com/tauri-apps/winrt-notification
+PackageDownloadLocation: git+https://github.com/tauri-apps/winrt-notification.git
+PackageDownloadLocation: git+ssh://github.com/tauri-apps/winrt-notification.git
+Creator: Person: Daniel Thompson-Yvetot
+
+------------------------------------------------------------------------------
+License text 190, used by: tempfile 3.27.0
 
 Copyright (c) 2015 Steven Allen
 
@@ -11740,7 +11764,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 190, used by: tendril 0.5.1
+License text 191, used by: tendril 0.5.1
 
 Copyright (c) 2015 Keegan McAllister
 
@@ -11769,7 +11793,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 191, used by: tiff 0.11.3
+License text 192, used by: tiff 0.11.3
 
 MIT License
 
@@ -11794,7 +11818,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 192, used by: time 0.3.55, time-core 0.1.9, time-macros 0.2.32
+License text 193, used by: time 0.3.55, time-core 0.1.9, time-macros 0.2.32
 
 Copyright (c) Jacob Pratt et al.
 
@@ -11817,7 +11841,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 193, used by: tokio 1.54.1, tokio-util 0.7.20
+License text 194, used by: tokio 1.54.1, tokio-util 0.7.20
 
 MIT License
 
@@ -11842,7 +11866,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 194, used by: tokio-macros 2.7.2
+License text 195, used by: tokio-macros 2.7.2
 
 MIT License
 
@@ -11868,7 +11892,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 195, used by: tokio-native-tls 0.3.1, tracing 0.1.44, tracing-appender 0.2.5, tracing-attributes 0.1.31, tracing-core 0.1.36, tracing-log 0.2.0, tracing-subscriber 0.3.23
+License text 196, used by: tokio-native-tls 0.3.1, tracing 0.1.44, tracing-appender 0.2.5, tracing-attributes 0.1.31, tracing-core 0.1.36, tracing-log 0.2.0, tracing-subscriber 0.3.23
 
 Copyright (c) 2019 Tokio Contributors
 
@@ -11897,7 +11921,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 196, used by: tokio-rustls 0.26.6
+License text 197, used by: tokio-rustls 0.26.6
 
 Apache License
                         Version 2.0, January 2004
@@ -12102,7 +12126,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-License text 197, used by: tokio-rustls 0.26.6
+License text 198, used by: tokio-rustls 0.26.6
 
 Copyright (c) 2017 quininer kel
 
@@ -12131,7 +12155,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 198, used by: tower 0.5.3, tower-layer 0.3.3, tower-service 0.3.3
+License text 199, used by: tower 0.5.3, tower-layer 0.3.3, tower-service 0.3.3
 
 Copyright (c) 2019 Tower Contributors
 
@@ -12160,7 +12184,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 199, used by: tower-http 0.6.11
+License text 200, used by: tower-http 0.6.11
 
 Copyright (c) 2019-2021 Tower Contributors
 
@@ -12189,7 +12213,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 200, used by: tray-icon 0.25.1
+License text 201, used by: tray-icon 0.25.1
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -12212,7 +12236,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-License text 201, used by: try-lock 0.2.5
+License text 202, used by: try-lock 0.2.5
 
 Copyright (c) 2018-2023 Sean McArthur
 Copyright (c) 2016 Alex Crichton
@@ -12236,12 +12260,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 202, used by: typenum 1.20.1
+License text 203, used by: typenum 1.20.1
 
 MIT OR Apache-2.0
 
 ------------------------------------------------------------------------------
-License text 203, used by: typenum 1.20.1
+License text 204, used by: typenum 1.20.1
 
 Apache License
                         Version 2.0, January 2004
@@ -12446,7 +12470,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-License text 204, used by: typenum 1.20.1
+License text 205, used by: typenum 1.20.1
 
 The MIT License (MIT)
 
@@ -12471,7 +12495,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 205, used by: unicode-ident 1.0.27
+License text 206, used by: unicode-ident 1.0.27
 
 UNICODE LICENSE V3
 
@@ -12514,7 +12538,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 ------------------------------------------------------------------------------
-License text 206, used by: unicode-segmentation 1.13.3
+License text 207, used by: unicode-segmentation 1.13.3
 
 Licensed under the Apache License, Version 2.0
 <LICENSE-APACHE or
@@ -12525,7 +12549,7 @@ notice may not be copied, modified, or distributed except
 according to those terms.
 
 ------------------------------------------------------------------------------
-License text 207, used by: untrusted 0.9.0
+License text 208, used by: untrusted 0.9.0
 
 // Copyright 2015-2016 Brian Smith.
 //
@@ -12542,7 +12566,7 @@ License text 207, used by: untrusted 0.9.0
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 208, used by: urlpattern 0.6.0
+License text 209, used by: urlpattern 0.6.0
 
 MIT License
 
@@ -12567,7 +12591,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 209, used by: utf8_iter 1.1.0
+License text 210, used by: utf8_iter 1.1.0
 
 Copyright Mozilla Foundation
 
@@ -12613,7 +12637,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
 ------------------------------------------------------------------------------
-License text 210, used by: utf8parse 0.2.2
+License text 211, used by: utf8parse 0.2.2
 
 Copyright (c) 2016 Joe Wilm
 
@@ -12642,7 +12666,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 211, used by: utf_types 1.0.0
+License text 212, used by: utf_types 1.0.0
 
 Copyright Mozilla Foundation
 
@@ -12666,7 +12690,7 @@ Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 
 ------------------------------------------------------------------------------
-License text 212, used by: uuid 1.29.3
+License text 213, used by: uuid 1.29.3
 
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
@@ -12696,7 +12720,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 213, used by: want 0.3.2
+License text 214, used by: want 0.3.2
 
 Copyright (c) 2018-2019 Sean McArthur
 
@@ -12719,7 +12743,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 214, used by: web-time 1.1.0
+License text 215, used by: web-time 1.1.0
 
 Apache License
                            Version 2.0, January 2004
@@ -12924,7 +12948,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-License text 215, used by: web-time 1.1.0
+License text 216, used by: web-time 1.1.0
 
 MIT License
 
@@ -12949,7 +12973,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 216, used by: weezl 0.1.12
+License text 217, used by: weezl 0.1.12
 
 The MIT License (MIT)
 
@@ -12974,7 +12998,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 217, used by: window-vibrancy 0.8.1
+License text 218, used by: window-vibrancy 0.8.1
 
 MIT License
 
@@ -12999,7 +13023,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 218, used by: window-vibrancy 0.8.1
+License text 219, used by: window-vibrancy 0.8.1
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -13022,7 +13046,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-License text 219, used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.53.5, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.53.1
+License text 220, used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.53.5, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.53.1
 
 Apache License
                            Version 2.0, January 2004
@@ -13227,7 +13251,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-License text 220, used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.53.5, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.53.1
+License text 221, used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.53.5, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.53.1
 
 MIT License
 
@@ -13252,7 +13276,7 @@ MIT License
     SOFTWARE
 
 ------------------------------------------------------------------------------
-License text 221, used by: winnow 1.0.5
+License text 222, used by: winnow 1.0.5
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -13274,7 +13298,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 222, used by: wry 0.57.2
+License text 223, used by: wry 0.57.2
 
 MIT License
 
@@ -13299,7 +13323,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 223, used by: wry 0.57.2
+License text 224, used by: wry 0.57.2
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -13323,7 +13347,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-License text 224, used by: zerocopy 0.8.63, zerocopy-derive 0.8.63
+License text 225, used by: zerocopy 0.8.63, zerocopy-derive 0.8.63
 
 Apache License
                            Version 2.0, January 2004
@@ -13528,7 +13552,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-License text 225, used by: zerocopy 0.8.63, zerocopy-derive 0.8.63
+License text 226, used by: zerocopy 0.8.63, zerocopy-derive 0.8.63
 
 Copyright 2019 The Fuchsia Authors.
 
@@ -13556,7 +13580,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-License text 226, used by: zerocopy 0.8.63, zerocopy-derive 0.8.63
+License text 227, used by: zerocopy 0.8.63, zerocopy-derive 0.8.63
 
 Copyright 2023 The Fuchsia Authors
 
@@ -13585,7 +13609,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 227, used by: zeroize 1.9.2
+License text 228, used by: zeroize 1.9.2
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
 
@@ -13614,7 +13638,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 228, used by: zeroize_derive 1.5.0
+License text 229, used by: zeroize_derive 1.5.0
 
 Copyright (c) 2019-2026 The RustCrypto Project Developers
 
@@ -13643,7 +13667,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 229, used by: zip 9.7.3
+License text 230, used by: zip 9.7.3
 
 The MIT License (MIT)
 
@@ -13668,7 +13692,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 230, used by: zlib-rs 0.6.8
+License text 231, used by: zlib-rs 0.6.8
 
 (C) 2024 Trifecta Tech Foundation 
 
@@ -13691,7 +13715,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
-License text 231, used by: zopfli 0.8.4
+License text 232, used by: zopfli 0.8.4
 
 Apache License
                            Version 2.0, January 2004
@@ -13896,7 +13920,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-License text 232, used by: zune-core 0.5.3, zune-jpeg 0.5.15
+License text 233, used by: zune-core 0.5.3, zune-jpeg 0.5.15
 
 MIT License
 
@@ -13921,7 +13945,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-License text 233, used by: zune-core 0.5.3, zune-jpeg 0.5.15
+License text 234, used by: zune-core 0.5.3, zune-jpeg 0.5.15
 
 zlib License
 

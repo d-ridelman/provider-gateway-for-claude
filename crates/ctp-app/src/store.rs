@@ -127,6 +127,8 @@ pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn normalize(config: &mut Config) {
+    // Путь к версии портативного Claude закрепляла старая «Скачать портативный» (ADR-033).
+    config.claude_path = crate::claude::own_claude_path(config.claude_path.as_deref());
     if config.port == 0 {
         config.port = crate::model::DEFAULT_PORT;
     }
@@ -386,7 +388,7 @@ pub fn ui_config(config: &Config, dir: &Path) -> UiConfig {
         config_dir: dir.display().to_string(),
         model_roles: config.model_roles.clone(),
         code_portable: config.code_portable,
-        installed: crate::installs::installed(),
+        installed: crate::installs::installed(config),
         detected_code: crate::claude::installed_code_cli().map(|p| p.display().to_string()),
     }
 }
@@ -612,6 +614,27 @@ pub fn tail_log(dir: &Path, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinned_portable_version_is_dropped_and_an_own_path_is_kept() {
+        let pinned = crate::installs::desktop_home()
+            .unwrap()
+            .join("app-18.19841.1")
+            .join("claude.exe");
+        let mut config = Config {
+            claude_path: Some(pinned.display().to_string()),
+            ..Config::default()
+        };
+        normalize(&mut config);
+        assert_eq!(config.claude_path, None);
+        let own = r"D:\Tools\Claude\claude.exe".to_string();
+        let mut config = Config {
+            claude_path: Some(own.clone()),
+            ..Config::default()
+        };
+        normalize(&mut config);
+        assert_eq!(config.claude_path, Some(own));
+    }
 
     fn row() -> ProviderRow {
         ProviderRow {
