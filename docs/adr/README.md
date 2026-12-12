@@ -63,3 +63,4 @@
 | [032](032-subscription-dns-and-tun-leaks.md) | DNS из подписки в TUN; DNS и IPv6 не идут мимо TUN | Accepted |
 | [033](033-newest-claude-and-portable-updates.md) | «Открыть Claude» берёт самый свежий Claude; портативный обновляется фоном | Accepted |
 | [034](034-pgc-update-notice-and-portable.md) | Новая версия PGC: трей и уведомление; портативный обновляет свой exe | Accepted |
+| [035](035-provider-account-sign-in.md) | Вход в провайдера через аккаунт: подписка вместо ключа, только свой `client_id` | Proposed |
