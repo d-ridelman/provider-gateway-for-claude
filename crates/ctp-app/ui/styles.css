@@ -396,6 +396,10 @@ button, .card, .dialog form { position: relative; }
 .settings-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 28px; }
 .group + .group, .settings-cols + .group { margin-top: 8px; padding-top: 18px; border-top: 1px solid var(--line); }
 .group-title { margin: 0 0 14px; font-size: var(--fs-lg); line-height: 20px; font-weight: 650; color: var(--text); }
+/* "Advanced": a folded group; its title is the switch. */
+.advanced > summary { cursor: pointer; width: max-content; }
+.advanced:not([open]) > summary { margin-bottom: 0; }
+#portInput { max-width: 160px; }
 .settings-actions { gap: 14px; flex-wrap: nowrap; }
 .settings-actions .small { line-height: 16px; flex: 1 1 0; min-width: 0; }
 .dirty-mark { color: var(--human-text); font-weight: 600; }

@@ -59,8 +59,8 @@ const el = Object.fromEntries(
     "dialogText", "dialogOk", "dialogCancel", "dialogAlt", "dialogCheckRow", "dialogCheck", "dialogCheckText",
     "updateBtn", "versionText", "autoUpdateInput", "checkUpdateBtn", "roleSonnet", "roleBackup", "roleCritic",
     "desktopPortableBtn", "desktopInstallBtn", "desktopCheckBtn", "desktopGetHint", "desktopVersions", "updateNowBtn", "codeFound",
-    "codePortableInput", "codePortableBtn", "codeInstallBtn", "codeGetHint",
-    "proxyBtn", "proxyChip", "proxyChipText", "proxyPanel", "proxyError", "proxyCoreLine", "proxyCoreBtn",
+    "codePortableInput", "codePortableRow", "codePortableBtn", "codeInstallBtn", "codeGetHint", "advancedBox",
+    "checkField", "rolesEmpty", "proxyBtn", "proxyChip", "proxyChipText", "proxyPanel", "proxyError", "proxyCoreLine", "proxyCoreBtn",
     "proxyCoreHint", "subList", "subForm", "subNameInput", "subUrlInput", "subIntervalInput", "subAddBtn",
     "measureBtn", "nodeGrid", "nodesEmpty",
   ].map((id) => [id, $(id)]),
@@ -923,6 +923,23 @@ async function openSettings() {
   if (!(await leaveForm())) return;
   state.view = "settings";
   render();
+  el.advancedBox.open = advancedNeeded();
+}
+
+// "Advanced" opens by itself when something in it is not the default or the self-check failed.
+const DEFAULT_PORT = 17899;
+function advancedNeeded() {
+  const c = state.config;
+  const failed = (state.status?.claude?.items ?? []).some((item) => !item.ok && !item.optional);
+  return failed || !!(c && (c.claudePath || c.compactWindow || c.port !== DEFAULT_PORT));
+}
+
+// The title-bar warning: Settings right at the list of checks.
+async function openClaudeCheck() {
+  await openSettings();
+  if (state.view !== "settings") return;
+  el.advancedBox.open = true;
+  el.checkField.scrollIntoView({ block: "center" });
 }
 
 async function closeSettings() {
@@ -1429,6 +1446,10 @@ function renderSettings() {
   el.codeDirInput.value = state.config.codeDir ?? "";
   el.compactWindowInput.value = state.config.compactWindow ?? "";
   for (const [role, id, emptyText] of ROLES) fillRole(el[id], state.config.modelRoles?.[role], emptyText);
+  // No models yet: say where they come from; a saved choice stays changeable.
+  const noModels = !state.config.providers.some((provider) => provider.aliases?.length);
+  el.rolesEmpty.classList.toggle("hidden", !noModels);
+  for (const [, id] of ROLES) el[id].disabled = noModels && !el[id].value;
   el.tokenInput.value = state.config.token;
   el.russianInput.checked = !!state.config.russianUi;
   el.builtinBrowserInput.checked = !!state.config.builtinBrowser;
@@ -1542,7 +1563,8 @@ function renderDownloads() {
     : t("settings.codeNotFound");
   el.codeFound.title = c.detectedCode ?? "";
   el.codePortableInput.checked = !!c.codePortable;
-  el.codePortableInput.disabled = !got.codePortable && !c.codePortable;
+  // The choice between the two exists once the portable one is downloaded.
+  el.codePortableRow.classList.toggle("hidden", !got.codePortable && !c.codePortable);
   el.codePortableBtn.textContent = t(got.codePortable ? "settings.codePortableUpdate" : "settings.codePortableGet");
   if (!downloading.code) {
     el.codeGetHint.textContent =
@@ -1695,7 +1717,7 @@ function bind() {
   $("winMax").addEventListener("click", () => invoke("win_toggle_maximize").catch(() => {}));
   $("winClose").addEventListener("click", closeToTray);
 
-  el.claudeWarn.addEventListener("click", openSettings);
+  el.claudeWarn.addEventListener("click", openClaudeCheck);
   el.langBtn.addEventListener("click", () => setUi({ language: LANG === "ru" ? "en" : "ru" }));
   el.themeBtn.addEventListener("click", () => {
     setUi({ theme: document.documentElement.dataset.theme === "light" ? "dark" : "light" });
@@ -2388,15 +2410,15 @@ async function saveSettings() {
   const port = Number(el.portInput.value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     toast(t("settings.portInvalid"), "error");
+    el.advancedBox.open = true;
     el.portInput.focus();
     return;
   }
   // A new port, main model (the gateway's default) or backup model stop the gateway; then bring
   // it back if it was running. The critic is for scripts only and needs no restart.
   const portChanged = port !== state.config?.port;
-  const rolesChanged =
-    el.roleSonnet.value !== roleKey(state.config?.modelRoles?.sonnet) ||
-    el.roleBackup.value !== roleKey(state.config?.modelRoles?.backup);
+  const mainChanged = el.roleSonnet.value !== roleKey(state.config?.modelRoles?.sonnet);
+  const rolesChanged = mainChanged || el.roleBackup.value !== roleKey(state.config?.modelRoles?.backup);
   const wasRunning = (portChanged || rolesChanged) && (starting > 0 || !!state.status?.running);
   try {
     state.config = await invoke("save_settings", {
@@ -2419,7 +2441,7 @@ async function saveSettings() {
     if (state.config.language !== LANG) applyLanguage(state.config.language);
     applyTheme(state.config.themePref);
     render();
-    await restartIfWas(wasRunning, t(rolesChanged ? "settings.savedRoles" : "settings.saved"), "good");
+    await restartIfWas(wasRunning, t(mainChanged ? "settings.savedRoles" : "settings.saved"), "good");
     renderStatus();
   } catch (exc) {
     toast(formatError(exc), "error");

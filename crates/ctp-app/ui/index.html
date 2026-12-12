@@ -405,16 +405,7 @@
             </div>
 
             <div class="field">
-              <label class="check">
-                <input id="builtinBrowserInput" type="checkbox">
-                <span data-i18n="settings.builtinBrowser"></span>
-              </label>
-              <small data-i18n-html="settings.builtinBrowserHint"></small>
-              <small data-i18n-html="settings.webSearchNote"></small>
-            </div>
-
-            <div class="field">
-              <label for="coworkModeInput" data-i18n="settings.coworkMode"></label>
+              <label for="coworkModeInput" data-i18n="settings.coworkMode" data-help="cowork"></label>
               <select id="coworkModeInput">
                 <option value="off" data-i18n="settings.coworkOff"></option>
                 <option value="host" data-i18n="settings.coworkHost"></option>
@@ -425,30 +416,45 @@
 
             <div class="field">
               <label class="check">
+                <input id="builtinBrowserInput" type="checkbox">
+                <span data-i18n="settings.builtinBrowser" data-help="browser"></span>
+              </label>
+              <small data-i18n-html="settings.builtinBrowserHint"></small>
+            </div>
+
+            <div class="field">
+              <label class="check">
                 <input id="artifactsInput" type="checkbox">
                 <span data-i18n="settings.artifacts"></span>
               </label>
               <small data-i18n-html="settings.artifactsHint"></small>
             </div>
-
-            <div class="field">
-              <label for="claudePathInput" data-i18n="settings.claudePath"></label>
-              <div class="key-row">
-                <input id="claudePathInput" spellcheck="false" data-i18n-placeholder="settings.claudePathPlaceholder">
-                <button type="button" id="browseClaudeBtn" class="ghost" data-i18n="settings.browse"></button>
-              </div>
-              <small data-i18n="settings.claudePathHint"></small>
-            </div>
-
-            <div class="field">
-              <span class="field-label" data-i18n="settings.check"></span>
-              <ul id="claudeCheckList" class="check-list" aria-live="polite"></ul>
-              <small data-i18n="settings.checkHint"></small>
-            </div>
           </section>
           </div>
 
           <div>
+          <section class="group">
+            <h3 class="group-title" data-i18n="settings.groupModels"></h3>
+            <div id="rolesEmpty" class="field hidden">
+              <small data-i18n="settings.rolesEmpty"></small>
+            </div>
+            <label class="field" for="roleSonnet">
+              <span data-i18n="settings.roleSonnet" data-help="mainModel"></span>
+              <select id="roleSonnet"></select>
+              <small data-i18n-html="settings.roleSonnetHint"></small>
+            </label>
+            <label class="field" for="roleBackup">
+              <span data-i18n="settings.roleBackup" data-help="backup"></span>
+              <select id="roleBackup"></select>
+              <small data-i18n-html="settings.roleBackupHint"></small>
+            </label>
+            <label class="field" for="roleCritic">
+              <span data-i18n="settings.roleCritic" data-help="critic"></span>
+              <select id="roleCritic"></select>
+              <small data-i18n-html="settings.roleCriticHint"></small>
+            </label>
+          </section>
+
           <section class="group">
             <h3 class="group-title" data-i18n="settings.groupCode" data-help="claudeCode"></h3>
             <div class="field">
@@ -461,40 +467,16 @@
             </div>
 
             <div class="field">
-              <label for="compactWindowInput" data-i18n="settings.compactWindow"></label>
-              <input id="compactWindowInput" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.compactWindowPlaceholder">
-              <small data-i18n-html="settings.compactWindowHint"></small>
-            </div>
-
-            <div class="field">
               <span class="field-label" data-i18n="settings.getCode"></span>
               <small id="codeFound"></small>
-              <label class="check">
-                <input id="codePortableInput" type="checkbox">
-                <span data-i18n="settings.codePortable"></span>
-              </label>
               <div class="button-row">
                 <button type="button" id="codePortableBtn" class="ghost small"></button>
                 <button type="button" id="codeInstallBtn" class="ghost small"></button>
               </div>
               <small id="codeGetHint" aria-live="polite"></small>
-            </div>
-
-            <div class="field">
-              <span class="field-label" data-i18n="settings.roles"></span>
-              <label class="field">
-                <span data-i18n="settings.roleSonnet"></span>
-                <select id="roleSonnet"></select>
-              </label>
-              <label class="field" for="roleBackup">
-                <span data-i18n="settings.roleBackup" data-help="backup"></span>
-                <select id="roleBackup"></select>
-                <small data-i18n-html="settings.roleBackupHint"></small>
-              </label>
-              <label class="field" for="roleCritic">
-                <span data-i18n="settings.roleCritic" data-help="critic"></span>
-                <select id="roleCritic"></select>
-                <small data-i18n-html="settings.roleCriticHint"></small>
+              <label id="codePortableRow" class="check">
+                <input id="codePortableInput" type="checkbox">
+                <span data-i18n="settings.codePortable"></span>
               </label>
             </div>
           </section>
@@ -504,7 +486,20 @@
           <section class="group">
             <h3 class="group-title" data-i18n="settings.groupApp"></h3>
             <div class="settings-cols">
-            <div>
+            <div class="field">
+              <span class="field-label" data-i18n="update.section"></span>
+              <p id="versionText" class="no-margin" aria-live="polite"></p>
+              <div class="button-row">
+                <button type="button" id="updateNowBtn" class="primary small hidden"></button>
+                <button type="button" id="checkUpdateBtn" class="ghost small" data-i18n="update.check"></button>
+              </div>
+              <label class="check">
+                <input id="autoUpdateInput" type="checkbox">
+                <span data-i18n="update.auto"></span>
+              </label>
+              <small data-i18n="update.autoHint"></small>
+            </div>
+
             <div class="grid two">
               <label class="field">
                 <span data-i18n="settings.language"></span>
@@ -523,28 +518,42 @@
                 </select>
               </label>
             </div>
-            <label class="field">
-              <span data-i18n="settings.port"></span>
-              <input id="portInput" type="number" min="1" max="65535" placeholder="17899">
-              <small data-i18n="settings.portHint"></small>
-            </label>
+            </div>
+          </section>
 
+          <details id="advancedBox" class="group advanced">
+            <summary class="group-title" data-i18n="settings.groupAdvanced"></summary>
+            <div class="settings-cols">
+            <div>
             <div class="field">
-              <span class="field-label" data-i18n="update.section"></span>
-              <p id="versionText" class="no-margin" aria-live="polite"></p>
-              <div class="button-row">
-                <button type="button" id="updateNowBtn" class="primary small hidden"></button>
-                <button type="button" id="checkUpdateBtn" class="ghost small" data-i18n="update.check"></button>
+              <label for="claudePathInput" data-i18n="settings.claudePath"></label>
+              <div class="key-row">
+                <input id="claudePathInput" spellcheck="false" data-i18n-placeholder="settings.claudePathPlaceholder">
+                <button type="button" id="browseClaudeBtn" class="ghost" data-i18n="settings.browse"></button>
               </div>
-              <label class="check">
-                <input id="autoUpdateInput" type="checkbox">
-                <span data-i18n="update.auto"></span>
-              </label>
-              <small data-i18n="update.autoHint"></small>
+              <small data-i18n="settings.claudePathHint"></small>
+            </div>
+
+            <div id="checkField" class="field">
+              <span class="field-label" data-i18n="settings.check"></span>
+              <ul id="claudeCheckList" class="check-list" aria-live="polite"></ul>
+              <small data-i18n="settings.checkHint"></small>
             </div>
             </div>
 
             <div>
+            <div class="field">
+              <label for="compactWindowInput" data-i18n="settings.compactWindow" data-help="compactWindow"></label>
+              <input id="compactWindowInput" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.compactWindowPlaceholder">
+              <small data-i18n-html="settings.compactWindowHint"></small>
+            </div>
+
+            <div class="field">
+              <label for="portInput" data-i18n="settings.port"></label>
+              <input id="portInput" type="number" min="1" max="65535" placeholder="17899">
+              <small data-i18n="settings.portHint"></small>
+            </div>
+
             <div class="field">
               <label for="tokenInput" data-i18n="settings.token"></label>
               <div class="key-row">
@@ -552,11 +561,14 @@
                 <button type="button" id="copyTokenBtn" class="ghost" data-i18n="settings.copy"></button>
               </div>
               <small data-i18n-html="settings.tokenHint"></small>
+            </div>
+
+            <div class="field">
               <div><button type="button" id="openLogsFolderBtn" class="ghost small" data-i18n="settings.logsFolder"></button></div>
             </div>
             </div>
             </div>
-          </section>
+          </details>
           </div>
 
           <div class="form-actions settings-actions">

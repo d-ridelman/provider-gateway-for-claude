@@ -74,15 +74,16 @@ const STUB = String.raw`
   ];
   const home = long ? "C:\\Users\\a-user-with-a-very-long-name-that-goes-on\\AppData\\Local\\AnthropicClaude\\app-6.28899.6\\claude.exe" : "C:\\Users\\user\\AppData\\Local\\AnthropicClaude\\app-6.28899.6\\claude.exe";
   const cfg = () => ({
-    port: 17899, token: "ctp-0000000000000000000000000000000000000", claudePath: null, detectedClaude: home, providers,
+    // long: own paths in Settings too (they unfold "Advanced"), and a long found Claude Code.
+    port: 17899, token: "ctp-0000000000000000000000000000000000000", claudePath: long ? home : null, detectedClaude: home, providers,
     russianUi: false, builtinBrowser: false, artifacts: false, coworkMode: "host", russianFile: true, configDir: "C:\\Users\\user\\AppData\\Roaming\\app.provider-gateway-for-claude",
-    codeDir: null, language: lang, languagePref: "auto", themePref, autoUpdate: true, version: "${VERSION}",
+    codeDir: long ? "D:\\Projects\\a-folder-with-a-very-long-name-for-claude-code-sessions-that-keeps-going" : null, language: lang, languagePref: "auto", themePref, autoUpdate: true, version: "${VERSION}",
     modelRoles: {
       sonnet: providers.length ? { provider: providers[0].id, model: providers[0].models[0] } : null,
       backup: providers.length > 1 ? { provider: providers[1].id, model: providers[1].models[0] } : null,
     },
     codePortable: scenario === "portable",
-    detectedCode: scenario === "empty" ? null : "C:\\Users\\user\\.local\\bin\\claude.exe",
+    detectedCode: scenario === "empty" ? null : long ? "C:\\Users\\a-user-with-a-very-long-name-that-goes-on\\.local\\bin\\claude.exe" : "C:\\Users\\user\\.local\\bin\\claude.exe",
     installed: installed(),
   });
   // Claude Desktop on disk (ADR-033): portable only, the owner's machine on 12.12.2026 (a fresh
@@ -337,8 +338,12 @@ const SCREENS = {
   // (Settings fills its fields after the click: wait for that, or the edit is overwritten.)
   settingsbottom: "(async () => { document.getElementById('settingsBtn').click(); await new Promise((r) => setTimeout(r, 400)); const b = document.querySelector('#settingsPanel .card-body'); b.scrollTop = b.scrollHeight; })()",
   formbottom: "(async () => { const b = document.querySelector('#providerForm .card-body'); b.scrollTop = b.scrollHeight; })()",
-  // An edited port: Save wakes up and the bar says there is something to save.
-  settingsdirty: "(async () => { document.getElementById('settingsBtn').click(); await new Promise((r) => setTimeout(r, 400)); const p = document.getElementById('portInput'); p.value = '18000'; p.dispatchEvent(new Event('input', { bubbles: true })); })()",
+  // An edited folder: Save wakes up and the bar says there is something to save.
+  settingsdirty: "(async () => { document.getElementById('settingsBtn').click(); await new Promise((r) => setTimeout(r, 400)); const p = document.getElementById('codeDirInput'); p.value = 'D:\\\\Projects'; p.dispatchEvent(new Event('input', { bubbles: true })); })()",
+  // "Advanced" unfolded and scrolled to: the fields there are measured too.
+  settingsadvanced: "(async () => { document.getElementById('settingsBtn').click(); await new Promise((r) => setTimeout(r, 400)); document.getElementById('advancedBox').open = true; const b = document.querySelector('#settingsPanel .card-body'); b.scrollTop = b.scrollHeight; })()",
+  // The title-bar warning: Settings open at the list of checks.
+  warncheck: "document.getElementById('claudeWarn').click()",
   testconn: "[...document.querySelectorAll('button')].find((b) => /Проверить связь|Test connection/.test(b.textContent))?.click()",
   // A portable download in the middle: busy button, the other one off, progress in the hint.
   downloading: "(async () => { document.getElementById('settingsBtn').click(); await new Promise((r) => setTimeout(r, 400)); document.getElementById('desktopPortableBtn').click(); document.getElementById('codePortableBtn').click(); await new Promise((r) => setTimeout(r, 700)); })()",
@@ -377,9 +382,16 @@ const add = (scenario, screen, widths, schemes, lang = "ru", extra = {}) => {
 add("normal", "main", [0, 1, 2], ["light", "dark"]);
 add("empty", "main", [0, 1], ["light", "dark"]);
 add("normal", "settings", [0, 1, 2], ["light", "dark"]);
-add("normal", "settings", [1], ["light", "dark"], "en");
+add("normal", "settings", [0, 1, 2], ["light", "dark"], "en");
 add("normal", "settingsbottom", [1, 2], ["light", "dark"]);
 add("normal", "settingsdirty", [1], ["light", "dark"]);
+// "Advanced" unfolded; a failed self-check opens it by itself, the title-bar warning scrolls to it.
+add("normal", "settingsadvanced", [0, 1, 2], ["light", "dark"]);
+add("normal", "settingsadvanced", [0, 1, 2], ["light", "dark"], "en");
+add("warn", "settings", [1], ["light", "dark"]);
+add("warn", "warncheck", [1, 2], ["light", "dark"], "ru", { settleMs: 400 });
+add("long", "settingsadvanced", [1, 2], ["dark"]);
+add("empty", "settings", [1], ["light"]);
 add("normal", "formbottom", [2], ["dark"]);
 add("long", "settingsbottom", [2], ["dark"]);
 add("normal", "new", [1], ["dark"]);
@@ -653,7 +665,7 @@ if (args.includes("--detect")) {
   const versions = fs.existsSync(pluginRoot) ? fs.readdirSync(pluginRoot).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) : [];
   const bin = versions.length && path.join(pluginRoot, versions.at(-1), "skills", "impeccable", "scripts", "impeccable.cmd");
   if (!bin || !fs.existsSync(bin)) throw new Error("the Impeccable plugin is not installed: claude plugin enable impeccable@impeccable --scope local");
-  const pages = ["normal", "normal&view=settings", "empty", "stale", "warn", "error", "long&view=settings", "forceddark", "forceddark&view=settings", "forcedlight", "normal&lang=en&view=settings",
+  const pages = ["normal", "normal&view=settings", "empty", "stale", "warn", "error", "long&view=settings", "warn&view=settings", "warn&lang=en&view=settings", "forceddark", "forceddark&view=settings", "forcedlight", "normal&lang=en&view=settings",
     "normal&view=proxy", "vpn&view=proxy", "vpnerror&view=proxy", "vpnlong&view=proxy", "vpn&lang=en&view=proxy", "vpnlogin&view=proxy", "forceddark&view=proxy", "portable&view=settings", "normal&view=project", "kitnonode&view=project", "kitlong&view=project",
     "claudeold&view=settings", "claudeupdating&view=settings", "update&view=settings", "updatemanual&lang=en&view=settings"];
   let failed = 0;
