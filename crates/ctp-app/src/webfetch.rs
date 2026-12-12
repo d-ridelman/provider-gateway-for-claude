@@ -25,10 +25,45 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 /// сойти за проверку, которая просит галочку.
 const HIDDEN_LIMIT: Duration = Duration::from_secs(30);
 
-/// Страница с JSON (после проверки) — её текст, иначе `null`: проверка ещё идёт.
-const SCRIPT: &str = "(() => { if (document.contentType !== 'application/json') return null; \
+/// HTTP-статус страницы и, если это JSON (проверка пройдена), её текст. Статус отличает
+/// «файла нет» от проверки на бота, которая ещё идёт.
+const SCRIPT: &str = "(() => { \
+    const status = performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0; \
+    if (document.contentType !== 'application/json') return { status }; \
     const pre = document.querySelector('pre'); \
-    return pre ? pre.textContent : document.body.innerText; })()";
+    return { status, text: pre ? pre.textContent : document.body.innerText }; })()";
+
+/// Что сейчас в окне загрузки.
+#[derive(Debug, PartialEq)]
+enum Page {
+    /// JSON: проверка пройдена, это ответ.
+    Json(String),
+    /// Файла по адресу нет: ждать нечего (claude.ai однажды перенёс перевод, и окно
+    /// две минуты показывало «Not Found»).
+    Missing(u16),
+    /// Проверка ещё идёт или страница грузится.
+    Wait,
+}
+
+/// Ответ `eval_with_callback` на `SCRIPT`.
+fn page_of(result: &str) -> Page {
+    #[derive(serde::Deserialize)]
+    struct Raw {
+        #[serde(default)]
+        status: u16,
+        text: Option<String>,
+    }
+    match serde_json::from_str::<Option<Raw>>(result) {
+        Ok(Some(Raw {
+            text: Some(text), ..
+        })) if !text.is_empty() => Page::Json(text),
+        Ok(Some(Raw {
+            status: status @ (404 | 410),
+            ..
+        })) => Page::Missing(status),
+        _ => Page::Wait,
+    }
+}
 
 /// Из `setup`: без этого `fetch_json` сразу отвечает ошибкой (тесты, утилиты).
 pub fn init(app: &tauri::AppHandle) {
@@ -225,10 +260,18 @@ pub fn fetch_json(url: &str, show: bool) -> Result<String> {
         window.0.eval_with_callback(SCRIPT, move |result| {
             let _ = tx.send(result);
         })?;
-        if let Ok(result) = rx.recv_timeout(Duration::from_secs(10))
-            && let Some(text) = page_text(&result)
-        {
-            return Ok(text);
+        if let Ok(result) = rx.recv_timeout(Duration::from_secs(10)) {
+            match page_of(&result) {
+                Page::Json(text) => return Ok(text),
+                Page::Missing(status) => bail!(
+                    "{}",
+                    tr!(
+                        "по адресу {url} файла нет (HTTP {status})",
+                        "no file at {url} (HTTP {status})"
+                    )
+                ),
+                Page::Wait => {}
+            }
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -244,6 +287,21 @@ mod tests {
         assert_eq!(page_text("null"), None);
         assert_eq!(page_text(r#""""#), None);
         assert_eq!(page_text(""), None); // exception or no result
+    }
+
+    #[test]
+    fn a_missing_file_ends_the_wait_and_a_bot_check_does_not() {
+        let json = r#"{"status":200,"text":"{\"a\":1}"}"#;
+        assert_eq!(page_of(json), Page::Json(r#"{"a":1}"#.into()));
+        // claude.ai's answer for a moved catalog: text/plain "Not Found".
+        assert_eq!(page_of(r#"{"status":404}"#), Page::Missing(404));
+        assert_eq!(page_of(r#"{"status":410}"#), Page::Missing(410));
+        // Cloudflare's check is a 403 page; the window keeps waiting for it to pass.
+        assert_eq!(page_of(r#"{"status":403}"#), Page::Wait);
+        assert_eq!(page_of(r#"{"status":0}"#), Page::Wait); // about:blank before the load
+        assert_eq!(page_of(r#"{"status":200,"text":""}"#), Page::Wait);
+        assert_eq!(page_of("null"), Page::Wait);
+        assert_eq!(page_of(""), Page::Wait); // exception or no result
     }
 
     #[test]

@@ -211,7 +211,7 @@ The app talks to:
 | The providers you add | When Claude or Claude Code sends a request, and on **Load from provider** / **Test connection** |
 | `auth.openai.com`, `github.com`, `api.github.com`, `openrouter.ai` | Only when you press **Sign in**; ChatGPT and Copilot sign-ins also renew their token there |
 | `models.opencode.ai` | On **Load from provider**, for model names and limits; nothing about you is sent |
-| `claude.ai/i18n/ru.json`, `claude.ai/i18n/dynamic/ru.json` | Only with the Russian Claude interface turned on: when Claude updates, and when the translation is missing |
+| `claude.ai/i18n/s/ru.json`, `claude.ai/i18n/dynamic/ru.json` | Only with the Russian Claude interface turned on: when Claude updates, and when the translation is missing |
 | An agent-kit source you type yourself on **Projects** | Only if Claude Code has no agent-kit marketplace and you set one; the built-in agent-kit needs no network |
 | `github.com` (this repository's releases) | Update check at start and once a day; turn off **Watch for new versions** in Settings to stop it |
 | `html.duckduckgo.com`, `lite.duckduckgo.com`, `search.brave.com` | When Claude's built-in web search runs: the gateway answers it itself and sends the words the model chose to search for (no account, no keys). It is always on (there is no switch for it yet) |
@@ -242,7 +242,7 @@ There is no telemetry. Prompts and answers go only between Claude and your provi
 | Effort-menu translation for the installed Claude | `%APPDATA%\app.provider-gateway-for-claude\claude-ru-dynamic.json` |
 | Your own Claude Code model, kept while a PGC console runs | `%LOCALAPPDATA%\ClaudeProviderGateway\code-model-before.json` |
 
-claude.ai sometimes answers programs with a bot check. The app then loads the translation in its built-in browser (WebView2), which passes the check like any visitor; if it does not pass on its own within a few seconds (claude.ai wants a box ticked), that window appears so you can finish it. If it still fails, open `https://claude.ai/i18n/ru.json` in your browser and save it as that `claude-ru.json`: the compatibility check in Settings shows the exact path.
+claude.ai sometimes answers programs with a bot check. The app then loads the translation in its built-in browser (WebView2), which passes the check like any visitor; if it does not pass on its own within a few seconds (claude.ai wants a box ticked), that window appears so you can finish it. If it still fails, open `https://claude.ai/i18n/s/ru.json` in your browser and save it as that `claude-ru.json`: the compatibility check in Settings shows the exact path.
 
 ## Build from source
 

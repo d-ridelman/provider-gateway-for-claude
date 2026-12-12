@@ -18,7 +18,10 @@ use std::time::Duration;
 
 const RULES_CACHE: &str = "claude-rules.json";
 const TRANSLATION_META: &str = "claude-ru.meta.json";
-const TRANSLATION_URL: &str = "https://claude.ai/i18n/ru.json";
+/// claude.ai держит полные переводы под префиксом из `<meta name="i18n-catalogs"
+/// data-i18n-cut="s/">` своей страницы; старый `/i18n/ru.json` теперь отвечает 404
+/// (`/i18n/dynamic/ru.json` остался на месте). Проверено 12.12.2026.
+const TRANSLATION_URL: &str = "https://claude.ai/i18n/s/ru.json";
 /// Перевод подписей каталога моделей (меню усилий) с claude.ai, ADR-009.
 const CATALOG_URL: &str = "https://claude.ai/i18n/dynamic/ru.json";
 /// Скачанный `dynamic/ru.json`; нет файла — сборка обходится вшитым словарём.
