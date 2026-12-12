@@ -153,20 +153,33 @@ pub fn fetch_json(url: &str, show: bool) -> Result<String> {
     if let Some(stale) = app.get_webview_window(LABEL) {
         let _ = stale.destroy();
     }
-    let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url.parse()?))
-        .title(tr!(
-            "Provider Gateway for Claude — загрузка перевода",
-            "Provider Gateway for Claude — downloading the translation"
-        ))
-        .inner_size(560.0, 640.0)
-        .center()
-        .visible(false);
-    if let Some((proxy, dir)) = vpn_window(ctp_gateway::proxy::current().as_deref())
-        && let Some(base) = crate::claude::base_dir()
-    {
-        builder = builder.proxy_url(proxy).data_directory(base.join(dir));
-    }
-    let window = builder.build()?;
+    let target: tauri::Url = url.parse()?;
+    let plain = || {
+        WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(target.clone()))
+            .title(tr!(
+                "Provider Gateway for Claude — загрузка перевода",
+                "Provider Gateway for Claude — downloading the translation"
+            ))
+            .inner_size(560.0, 640.0)
+            .center()
+            .visible(false)
+    };
+    let vpn = vpn_window(ctp_gateway::proxy::current().as_deref()).zip(crate::claude::base_dir());
+    let window = match vpn {
+        Some(((proxy, dir), base)) => plain()
+            .proxy_url(proxy)
+            .data_directory(base.join(dir))
+            .build()
+            .or_else(|exc| {
+                // Окно через VPN не создалось — как до него: в `system` и TUN это и так VPN.
+                tracing::warn!(error = %exc, "translation window through the VPN not created");
+                if let Some(half) = app.get_webview_window(LABEL) {
+                    let _ = half.destroy();
+                }
+                plain().build()
+            })?,
+        None => plain().build()?,
+    };
     // Окно не переживает загрузку ни при каком исходе.
     struct Close(tauri::WebviewWindow);
     impl Drop for Close {

@@ -224,10 +224,8 @@ async fn install_portable(app: &tauri::AppHandle) -> Result<(), String> {
             "Could not replace {shown}: {exc}. Download the new version from the release page."
         )
     })?;
-    // Как при выходе: ядро и системный прокси снять, реестр копии вернуть.
-    crate::mihomo::shutdown();
-    crate::claude::repair_registry_on_exit(app);
-    crate::codemodel::restore_on_exit(app);
+    // Не из главного потока `restart` идёт через `RunEvent::Exit` (ядро, прокси, реестр — как при
+    // выходе), а `cleanup_before_exit` отпускает мьютекс single-instance до запуска нового exe.
     app.restart();
 }
 
