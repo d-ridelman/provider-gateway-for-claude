@@ -11,6 +11,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- **Explicitly turning reasoning off in a request no longer falls back to the provider's default effort.** Requests with `thinking: {"type": "disabled"}` or `output_config.effort` set to `"none"` or `"off"` no longer receive `default_effort` as `reasoning_effort` (or `output_config.effort` on Anthropic passthrough). On the OpenAI path, `thinking: {"type": "enabled", "budget_tokens": ...}` without `output_config.effort` also maps to a matching `reasoning_effort` tier instead of falling back to the default (`0` disables, up to `4096` → `low`, up to `16384` → `medium`, above → `high`, still capped by `max_effort`).
 - **The Russian interface of the Claude copy is almost complete again.** claude.ai now serves its Russian catalog with keys cut to six characters, and Claude Desktop looks strings up by the full ten: taken as is, the catalog covered 2% of Claude 19's strings, so a new install got a nearly English interface, and an older translation stayed without the strings Claude added since. PGC now expands the short keys to Claude's own (a key whose six characters two of Claude's keys share is left out) and adds the result to the translation it already has; the newer text wins, and strings gone from the site stay. On Claude 19.9903.1 coverage goes from 82.5% to 98%; the rest are strings claude.ai does not have. A translation saved before this is downloaded once more.
 
 ## [0.2.9] - 2026-12-12

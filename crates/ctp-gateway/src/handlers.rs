@@ -164,20 +164,24 @@ pub async fn messages(
     let asked = body
         .pointer("/output_config/effort")
         .and_then(Value::as_str)
+        .or_else(|| {
+            body.pointer("/thinking/type")
+                .and_then(Value::as_str)
+                .filter(|t| t.trim().eq_ignore_ascii_case("disabled"))
+        })
         .unwrap_or("-")
         .to_string();
-    let level = provider.reasoning_effort(&body);
     let sent = match provider.kind_for(&upstream_model) {
         // extra_body провайдера главнее уровня из запроса (так и уходит в request::build).
         ProviderKind::OpenAi => provider
             .extra_body
             .get("reasoning_effort")
             .and_then(Value::as_str)
-            .or(level)
+            .or_else(|| provider.reasoning_effort(&body))
             .unwrap_or("-")
             .to_string(),
         // Anthropic-провайдеру уровень уходит в том же поле — с потолком и по умолчанию.
-        ProviderKind::Anthropic => level.unwrap_or("-").to_string(),
+        ProviderKind::Anthropic => provider.anthropic_effort(&body).unwrap_or("-").to_string(),
     };
     info!(
         provider = %provider.id,
@@ -365,7 +369,7 @@ async fn attempt_once(
         }
     }
     if kind == ProviderKind::Anthropic
-        && let Some(level) = provider.reasoning_effort(&body)
+        && let Some(level) = provider.anthropic_effort(&body)
     {
         if !body.get("output_config").is_some_and(Value::is_object) {
             body["output_config"] = json!({});

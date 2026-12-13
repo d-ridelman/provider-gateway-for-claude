@@ -200,23 +200,71 @@ fn effort_level(value: Option<&str>, provider: &str, field: &str) -> Option<&'st
 }
 
 impl Provider {
-    /// `reasoning_effort` для провайдера: уровень из запроса Claude (`output_config.effort`)
-    /// или уровень по умолчанию, не выше потолка. Без потолка — ничего.
+    /// `reasoning_effort` для провайдера: при `thinking.type = disabled` или
+    /// `output_config.effort = none/off` — ничего (даже при заданном `default_effort`);
+    /// иначе явный `output_config.effort`, бюджет `thinking.type = enabled` или уровень по
+    /// умолчанию, не выше потолка. Без потолка — ничего.
     pub fn reasoning_effort(&self, body: &Value) -> Option<&'static str> {
         let max = self.max_effort?;
+        let thinking_type = body
+            .pointer("/thinking/type")
+            .and_then(Value::as_str)
+            .map(|t| t.trim().to_ascii_lowercase());
+        if thinking_type.as_deref() == Some("disabled") {
+            return None;
+        }
         // Значение из запроса без предупреждения: его пишет клиент, а не человек в конфиге.
-        let requested = body
+        let explicit = body
             .pointer("/output_config/effort")
             .and_then(Value::as_str)
-            .map(|e| e.trim().to_ascii_lowercase())
-            .and_then(|e| EFFORT_LEVELS.iter().copied().find(|l| *l == e))
-            .or(self.default_effort)?;
+            .map(|e| e.trim().to_ascii_lowercase());
+        if matches!(explicit.as_deref(), Some("none" | "off")) {
+            return None;
+        }
+        let from_effort = explicit
+            .as_deref()
+            .and_then(|e| EFFORT_LEVELS.iter().copied().find(|l| *l == e));
+        let from_budget = if from_effort.is_none() && thinking_type.as_deref() == Some("enabled") {
+            match body
+                .pointer("/thinking/budget_tokens")
+                .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|_| i64::MAX)))
+            {
+                Some(budget) if budget <= 0 => return None,
+                Some(budget) if budget <= 4096 => Some("low"),
+                Some(budget) if budget <= 16384 => Some("medium"),
+                Some(_) => Some("high"),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let requested = from_effort.or(from_budget).or(self.default_effort)?;
         let rank = |level: &str| EFFORT_LEVELS.iter().position(|l| *l == level).unwrap_or(0);
         Some(if rank(requested) > rank(max) {
             max
         } else {
             requested
         })
+    }
+
+    /// Уровень `output_config.effort` для сквозного Anthropic-пути: не подменяем ручной
+    /// `thinking.type = enabled`, если клиент не просил `output_config.effort`.
+    pub fn anthropic_effort(&self, body: &Value) -> Option<&'static str> {
+        let manual = body
+            .pointer("/thinking/type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("enabled"));
+        let has_effort = body
+            .pointer("/output_config/effort")
+            .and_then(Value::as_str)
+            .is_some_and(|e| {
+                let e = e.trim().to_ascii_lowercase();
+                EFFORT_LEVELS.contains(&e.as_str())
+            });
+        if manual && !has_effort {
+            return None;
+        }
+        self.reasoning_effort(body)
     }
 
     /// URL OpenAI Chat Completions. `base_url` может быть и `https://host`,
@@ -715,6 +763,77 @@ mod tests {
             with(Some("ultra"), None).reasoning_effort(&asked("low")),
             None
         );
+
+        // Явное отключение рассуждения (`thinking.type = disabled` или `output_config.effort = none/off`)
+        // не откатывается к `default_effort`.
+        let opencode = with(Some("max"), Some("high"));
+        assert_eq!(
+            opencode.reasoning_effort(&serde_json::json!({"thinking": {"type": "disabled"}})),
+            None
+        );
+        assert_eq!(
+            opencode.reasoning_effort(&serde_json::json!({
+                "thinking": {"type": " Disabled "},
+                "output_config": {"effort": "high"}
+            })),
+            None
+        );
+        assert_eq!(opencode.reasoning_effort(&asked("none")), None);
+        assert_eq!(opencode.reasoning_effort(&asked(" NONE ")), None);
+        assert_eq!(opencode.reasoning_effort(&asked("off")), None);
+        assert_eq!(opencode.reasoning_effort(&asked("Off")), None);
+        assert_eq!(
+            opencode.reasoning_effort(&serde_json::json!({
+                "thinking": {"type": "adaptive"},
+                "output_config": {"effort": "none"}
+            })),
+            None
+        );
+        assert_eq!(opencode.reasoning_effort(&asked("low")), Some("low"));
+        assert_eq!(
+            opencode.reasoning_effort(&serde_json::json!({"thinking": {"type": "adaptive"}})),
+            Some("high")
+        );
+
+        // Ручной бюджет `thinking.type = enabled` учитывается при отсутствии `output_config.effort`.
+        let budgeted = |tokens: i64| serde_json::json!({"thinking": {"type": "enabled", "budget_tokens": tokens}});
+        assert_eq!(opencode.reasoning_effort(&budgeted(0)), None);
+        assert_eq!(opencode.reasoning_effort(&budgeted(-1)), None);
+        assert_eq!(opencode.reasoning_effort(&budgeted(1024)), Some("low"));
+        assert_eq!(opencode.reasoning_effort(&budgeted(4096)), Some("low"));
+        assert_eq!(opencode.reasoning_effort(&budgeted(10000)), Some("medium"));
+        assert_eq!(opencode.reasoning_effort(&budgeted(16384)), Some("medium"));
+        assert_eq!(opencode.reasoning_effort(&budgeted(20000)), Some("high"));
+        assert_eq!(
+            with(Some("low"), Some("high")).reasoning_effort(&budgeted(20000)),
+            Some("low")
+        );
+        assert_eq!(
+            opencode.reasoning_effort(&serde_json::json!({"thinking": {"type": "enabled"}})),
+            Some("high")
+        );
+        assert_eq!(
+            opencode.reasoning_effort(&serde_json::json!({
+                "thinking": {"type": "enabled", "budget_tokens": 2048},
+                "output_config": {"effort": "max"}
+            })),
+            Some("max")
+        );
+
+        // На Anthropic-пути `thinking.type = enabled` без `output_config.effort` не получает синтетический `effort`.
+        assert_eq!(opencode.anthropic_effort(&budgeted(2048)), None);
+        assert_eq!(
+            with(Some("high"), Some("medium")).anthropic_effort(&serde_json::json!({
+                "thinking": {"type": "enabled", "budget_tokens": 2048},
+                "output_config": {"effort": "max"}
+            })),
+            Some("high")
+        );
+        assert_eq!(
+            opencode.anthropic_effort(&serde_json::json!({"thinking": {"type": "disabled"}})),
+            None
+        );
+        assert_eq!(opencode.anthropic_effort(&none), Some("high"));
     }
 
     #[test]

@@ -995,6 +995,127 @@ async fn anthropic_effort_is_clamped_and_defaulted_in_output_config() {
 }
 
 #[tokio::test]
+async fn anthropic_passthrough_skips_default_effort_when_disabled_or_manual_budget() {
+    let upstream = MockServer::start().await;
+    let reply = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-6",
+        "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+        "stop_sequence": null, "usage": {"input_tokens": 1, "output_tokens": 1}
+    });
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .expect(3)
+        .mount(&upstream)
+        .await;
+
+    let file: ProvidersFile = serde_json::from_value(json!({"providers": [{
+        "id": "a", "type": "anthropic", "base_url": upstream.uri(), "api_key": "k",
+        "models": {"claude-a-00000000": "claude-sonnet-4-6"},
+        "max_effort": "high", "default_effort": "medium"
+    }]}))
+    .unwrap();
+    let state = AppState::new(
+        ModelRouter::new(file).unwrap(),
+        "local-token".into(),
+        false,
+        "user:inference".into(),
+    )
+    .unwrap();
+    let ask = |extra: Value| {
+        let mut body = json!({
+            "model": "claude-a-00000000", "max_tokens": 32,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        if let (Some(b), Some(e)) = (body.as_object_mut(), extra.as_object()) {
+            b.extend(e.clone());
+        }
+        post_messages(body)
+    };
+    for payload in [
+        json!({"thinking": {"type": "disabled"}}),
+        json!({"output_config": {"effort": "none"}}),
+        json!({"thinking": {"type": "enabled", "budget_tokens": 2048}}),
+    ] {
+        let resp = app(state.clone()).oneshot(ask(payload)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    let sent = posts(&upstream).await;
+    assert_eq!(sent.len(), 3);
+    let disabled_body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert!(disabled_body.get("output_config").is_none());
+    let none_body: Value = serde_json::from_slice(&sent[1].body).unwrap();
+    assert_eq!(none_body["output_config"]["effort"], "none");
+    let manual_body: Value = serde_json::from_slice(&sent[2].body).unwrap();
+    assert!(manual_body.get("output_config").is_none());
+}
+
+#[tokio::test]
+async fn openai_effort_respects_disabled_thinking_none_off_and_budget() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"stream": true}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(chat_reply("ok"))
+        .mount(&upstream)
+        .await;
+
+    let state = state_from(json!({
+        "providers": [{
+            "id": "p", "type": "openai", "base_url": upstream.uri(), "api_key": "k",
+            "maxEffort": "max", "defaultEffort": "high",
+            "models": {"claude-p-00000000": "deepseek-v4.1-flash"}
+        }]
+    }));
+    let ask = |extra: Value| {
+        let mut body = json!({
+            "model": "claude-p-00000000", "max_tokens": 4000,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        if let (Some(b), Some(e)) = (body.as_object_mut(), extra.as_object()) {
+            b.extend(e.clone());
+        }
+        post_messages(body)
+    };
+
+    for payload in [
+        json!({"thinking": {"type": "disabled"}}),
+        json!({"stream": true, "thinking": {"type": "disabled"}}),
+        json!({"output_config": {"effort": "none"}}),
+        json!({"output_config": {"effort": "off"}}),
+        json!({"output_config": {"effort": "low"}}),
+        json!({"thinking": {"type": "enabled", "budget_tokens": 2000}}),
+        json!({}),
+    ] {
+        let resp = app(state.clone()).oneshot(ask(payload)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = resp.into_body().collect().await.unwrap();
+    }
+
+    let sent: Vec<Value> = posts(&upstream)
+        .await
+        .into_iter()
+        .map(|req| serde_json::from_slice(&req.body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 7);
+    assert!(sent[0].get("reasoning_effort").is_none());
+    assert!(sent[1].get("reasoning_effort").is_none());
+    assert!(sent[2].get("reasoning_effort").is_none());
+    assert!(sent[3].get("reasoning_effort").is_none());
+    assert_eq!(sent[4]["reasoning_effort"], "low");
+    assert_eq!(sent[5]["reasoning_effort"], "low");
+    assert_eq!(sent[6]["reasoning_effort"], "high");
+}
+
+#[tokio::test]
 async fn session_id_and_user_agent_reach_provider() {
     let upstream = MockServer::start().await;
     let reply = json!({

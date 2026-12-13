@@ -1017,6 +1017,109 @@ mod tests {
     }
 
     #[test]
+    fn explicit_thinking_disabled_or_none_effort_skips_default_effort() {
+        let with_default = Provider {
+            max_effort: Some("max"),
+            default_effort: Some("high"),
+            ..provider()
+        };
+        let base = |extra: Value| {
+            let mut body = json!({
+                "model": "deepseek-v4.1-flash",
+                "max_tokens": 4000,
+                "messages": [{"role": "user", "content": "hi"}]
+            });
+            if let (Some(b), Some(e)) = (body.as_object_mut(), extra.as_object()) {
+                b.extend(e.clone());
+            }
+            body
+        };
+
+        // thinking.type = disabled → без reasoning_effort (и в stream, и без stream).
+        let disabled = base(json!({"thinking": {"type": "disabled"}}));
+        assert!(
+            build(&with_default, &disabled, false)
+                .get("reasoning_effort")
+                .is_none()
+        );
+        assert!(
+            build(&with_default, &disabled, true)
+                .get("reasoning_effort")
+                .is_none()
+        );
+
+        // output_config.effort = none / off → тоже без reasoning_effort.
+        for off in ["none", "off", "NONE", " off "] {
+            let req = base(json!({"output_config": {"effort": off}}));
+            assert!(
+                build(&with_default, &req, false)
+                    .get("reasoning_effort")
+                    .is_none(),
+                "expected no reasoning_effort for effort={off:?}"
+            );
+        }
+
+        // Явный low → low (не default_effort).
+        let low = base(json!({"output_config": {"effort": "low"}}));
+        assert_eq!(build(&with_default, &low, false)["reasoning_effort"], "low");
+
+        // Отсутствие обоих → default_effort; потолок ограничивает.
+        assert_eq!(
+            build(&with_default, &base(json!({})), false)["reasoning_effort"],
+            "high"
+        );
+        let capped = Provider {
+            max_effort: Some("medium"),
+            default_effort: Some("high"),
+            ..provider()
+        };
+        assert_eq!(
+            build(&capped, &base(json!({})), false)["reasoning_effort"],
+            "medium"
+        );
+        let max_asked = base(json!({"output_config": {"effort": "max"}}));
+        assert_eq!(
+            build(&capped, &max_asked, false)["reasoning_effort"],
+            "medium"
+        );
+
+        // thinking.type = enabled с budget_tokens → сопоставимый уровень или отключение при 0.
+        assert!(
+            build(
+                &with_default,
+                &base(json!({"thinking": {"type": "enabled", "budget_tokens": 0}})),
+                false
+            )
+            .get("reasoning_effort")
+            .is_none()
+        );
+        assert_eq!(
+            build(
+                &with_default,
+                &base(json!({"thinking": {"type": "enabled", "budget_tokens": 1024}})),
+                false
+            )["reasoning_effort"],
+            "low"
+        );
+        assert_eq!(
+            build(
+                &with_default,
+                &base(json!({"thinking": {"type": "enabled", "budget_tokens": 10000}})),
+                false
+            )["reasoning_effort"],
+            "medium"
+        );
+        assert_eq!(
+            build(
+                &with_default,
+                &base(json!({"thinking": {"type": "enabled", "budget_tokens": 20000}})),
+                false
+            )["reasoning_effort"],
+            "high"
+        );
+    }
+
+    #[test]
     fn tool_search_results_and_pdfs_say_what_they_are() {
         let result = json!([
             {"type": "tool_reference", "tool_name": "mcp__github__create_issue"},
