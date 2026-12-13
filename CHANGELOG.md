@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Russian interface of the Claude copy is almost complete again.** claude.ai now serves its Russian catalog with keys cut to six characters, and Claude Desktop looks strings up by the full ten: taken as is, the catalog covered 2% of Claude 19's strings, so a new install got a nearly English interface, and an older translation stayed without the strings Claude added since. PGC now expands the short keys to Claude's own (a key whose six characters two of Claude's keys share is left out) and adds the result to the translation it already has; the newer text wins, and strings gone from the site stay. On Claude 19.9903.1 coverage goes from 82.5% to 98%; the rest are strings claude.ai does not have. A translation saved before this is downloaded once more.
+
 ## [0.2.9] - 2026-12-12
 
 ### Added

@@ -200,6 +200,10 @@ struct TranslationMeta {
     /// Версия Claude, под которую скачан `CATALOG_FILE`.
     #[serde(default)]
     catalog_version: String,
+    /// Перевод собран `merge_translation`: до неё каталог с короткими ключами claude.ai
+    /// почти ничего не давал, и такой перевод под ту же версию качается ещё раз.
+    #[serde(default)]
+    merged: bool,
 }
 
 /// Доля английских строк интерфейса, у которых есть русский перевод.
@@ -208,6 +212,40 @@ fn coverage(en_keys: &HashSet<String>, ru: &serde_json::Map<String, Value>) -> f
         return 0.0;
     }
     en_keys.iter().filter(|k| ru.contains_key(*k)).count() as f64 / en_keys.len() as f64
+}
+
+/// Прежний перевод, дополненный и обновлённый скачанным. claude.ai отдаёт каталог с
+/// ключами, обрезанными до 6 символов (`data-i18n-cut`), а Claude Desktop ищет строки
+/// по полным: полный ключ версии берёт перевод своего префикса, если префикс среди
+/// ключей версии один. Строки, которых на сайте уже нет, остаются из прежнего перевода.
+fn merge_translation(
+    current: Option<&serde_json::Map<String, Value>>,
+    fresh: serde_json::Map<String, Value>,
+    en_keys: &HashSet<String>,
+) -> serde_json::Map<String, Value> {
+    let mut merged = current.cloned().unwrap_or_default();
+    if en_keys.is_empty() {
+        // Английских строк версии не прочитать — разворачивать не по чему.
+        merged.extend(fresh);
+        return merged;
+    }
+    let mut prefixes: std::collections::HashMap<&str, usize> = Default::default();
+    for prefix in en_keys
+        .iter()
+        .filter(|k| k.len() == 10)
+        .filter_map(|k| k.get(..6))
+    {
+        *prefixes.entry(prefix).or_default() += 1;
+    }
+    for key in en_keys {
+        let short = key
+            .get(..6)
+            .filter(|p| key.len() == 10 && prefixes.get(p) == Some(&1));
+        if let Some(text) = fresh.get(key).or_else(|| short.and_then(|p| fresh.get(p))) {
+            merged.insert(key.clone(), text.clone());
+        }
+    }
+    merged
 }
 
 fn parse_translation(raw: &[u8]) -> Result<serde_json::Map<String, Value>> {
@@ -387,21 +425,14 @@ pub fn refresh_translation(config_dir: &Path, app: &Path, mode: Fetch) -> Result
         }
     } else if due {
         let downloaded = download_translation(TRANSLATION_URL, mode != Fetch::Watch)
-            .and_then(|raw| parse_translation(&raw).map(|map| (raw, map)))
-            .and_then(|(raw, fresh)| {
+            .and_then(|raw| parse_translation(&raw))
+            .and_then(|fresh| {
                 // Сохранение — часть попытки: не записалось (файл занят, диск полон) —
                 // тоже неудача с паузой, а не новое скачивание на каждом круге.
                 let en = en.insert(english());
-                let worse = current
-                    .as_ref()
-                    .is_some_and(|old| coverage(en, &fresh) + 1e-9 < coverage(en, old));
-                let saved = if worse {
-                    tr!(
-                        " (скачанный перевод хуже — оставлен прежний)",
-                        " (downloaded translation is worse, kept the previous one)"
-                    )
-                } else if current.as_ref() != Some(&fresh) {
-                    crate::store::write_bytes(&file, &raw)
+                let merged = merge_translation(current.as_ref(), fresh, en);
+                let saved = if current.as_ref() != Some(&merged) {
+                    crate::store::write_bytes(&file, &serde_json::to_vec(&merged)?)
                         .map_err(anyhow::Error::msg)
                         .with_context(|| {
                             let target = file.display();
@@ -417,6 +448,7 @@ pub fn refresh_translation(config_dir: &Path, app: &Path, mode: Fetch) -> Result
                 let meta = TranslationMeta {
                     claude_version: version.clone(),
                     catalog_version: meta.catalog_version.clone(),
+                    merged: true,
                 };
                 crate::store::write_bytes(&meta_path, &serde_json::to_vec(&meta)?)
                     .map_err(anyhow::Error::msg)?;
@@ -929,7 +961,8 @@ fn translation_is_for(config_dir: &Path, version: &str) -> bool {
 /// Качать ли перевод: файла нет или он для другой версии Claude. Перед «Открыть Claude» —
 /// только когда файла нет.
 fn translation_due(missing: bool, meta: &TranslationMeta, version: &str, mode: Fetch) -> bool {
-    missing || (mode != Fetch::Launch && !same_version(&meta.claude_version, version))
+    missing
+        || (mode != Fetch::Launch && (!meta.merged || !same_version(&meta.claude_version, version)))
 }
 
 /// Перевод меню усилий уже скачан под эту версию Claude.
@@ -1101,6 +1134,41 @@ mod tests {
         assert_eq!(coverage(&HashSet::new(), &ru), 0.0);
     }
 
+    #[test]
+    fn a_cut_catalog_is_expanded_to_claude_keys_and_merged_over_the_old_one() {
+        let map = |s: &str| serde_json::from_str::<serde_json::Map<String, Value>>(s).unwrap();
+        let en: HashSet<String> = [
+            "Wi5niin+5W",
+            "lm0lb3nOJM",
+            "AAAAAA1111",
+            "AAAAAA2222",
+            "kept000000",
+            "full-key",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let old = map(r#"{"kept000000":"старое","lm0lb3nOJM":"устарело"}"#);
+        // claude.ai: 6-char keys, a full key where it kept one, an ambiguous prefix.
+        let fresh = map(
+            r#"{"Wi5nii":"Ваша настройка","lm0lb3":"Ваш Claude","AAAAAA":"чей?","full-key":"полный","zzzzzz":"чужое"}"#,
+        );
+        let merged = merge_translation(Some(&old), fresh, &en);
+        assert_eq!(merged["Wi5niin+5W"], "Ваша настройка");
+        assert_eq!(merged["lm0lb3nOJM"], "Ваш Claude", "the fresh text wins");
+        assert_eq!(
+            merged["kept000000"], "старое",
+            "a string gone from the site stays"
+        );
+        assert_eq!(merged["full-key"], "полный");
+        // Two keys of this Claude share the prefix: neither takes the short entry.
+        assert!(!merged.contains_key("AAAAAA1111") && !merged.contains_key("AAAAAA2222"));
+        assert!(!merged.contains_key("zzzzzz") && !merged.contains_key("Wi5nii"));
+        // Without Claude's English strings nothing can be expanded: the catalog goes in as is.
+        let raw = merge_translation(None, map(r#"{"Wi5nii":"x"}"#), &HashSet::new());
+        assert_eq!(raw["Wi5nii"], "x");
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join("agents").join(format!(
             "ctp-upkeep-{tag}-{}",
@@ -1167,7 +1235,20 @@ mod tests {
         let meta = |version: &str| TranslationMeta {
             claude_version: version.to_string(),
             catalog_version: version.to_string(),
+            merged: true,
         };
+        // Saved before the merge of the cut catalog: the same version downloads once more.
+        let unmerged = TranslationMeta {
+            merged: false,
+            ..meta("app-6.1.0")
+        };
+        assert!(translation_due(false, &unmerged, "app-6.1.0", Fetch::Check));
+        assert!(!translation_due(
+            false,
+            &unmerged,
+            "app-6.1.0",
+            Fetch::Launch
+        ));
         // MSIX (`app-6.1.0.0`) после портативного (`app-6.1.0`): та же версия, качать нечего.
         assert!(!translation_due(
             false,
