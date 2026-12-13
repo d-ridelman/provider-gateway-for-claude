@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-14
+
 ### Added
 
 - **Two more things of regular Claude that need no Anthropic account**, as ticks in Settings, both off by default. **Cowork project lead chat (beta)**: a Cowork project gets a lead chat where you give a task and Claude runs it in parallel threads, and the left menu of Code gets Projects; parallel threads spend the provider's tokens fast, and the lead chats stay read-only if you untick it later. **Connector widgets without Anthropic's server**: interactive MCP widgets are drawn on this computer instead of loading from `claudemcpcontent.com`. Both are Claude's own third-party settings (`projectCoordinatorEnabled`, `mcpAppLocalFrameEnabled`); neither was checked live (ADR-036).
@@ -317,7 +319,8 @@ The first public release.
 - Updates from GitHub Releases, verified with the signing key built into the app.
 - Provider keys in Windows Credential Manager; the gateway requires a local token.
 
-[Unreleased]: https://github.com/d-ridelman/provider-gateway-for-claude/compare/v0.2.9...HEAD
+[Unreleased]: https://github.com/d-ridelman/provider-gateway-for-claude/compare/v0.2.10...HEAD
+[0.2.10]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.10
 [0.2.9]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.9
 [0.2.8]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.8
 [0.2.7]: https://github.com/d-ridelman/provider-gateway-for-claude/releases/tag/v0.2.7
