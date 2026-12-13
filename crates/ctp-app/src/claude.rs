@@ -1848,11 +1848,16 @@ mod tests {
         );
         // ADR-036: unticked — the key is removed (null), so Claude's own default (off) holds.
         let off = library_entry(&config, &status, &[]);
-        assert!(off["projectCoordinatorEnabled"].is_null() && off["mcpAppLocalFrameEnabled"].is_null());
+        assert!(
+            off["projectCoordinatorEnabled"].is_null() && off["mcpAppLocalFrameEnabled"].is_null()
+        );
         config.project_coordinator = true;
         config.mcp_local_frame = true;
         let on = library_entry(&config, &status, &[]);
-        assert_eq!(on["projectCoordinatorEnabled"], serde_json::Value::Bool(true));
+        assert_eq!(
+            on["projectCoordinatorEnabled"],
+            serde_json::Value::Bool(true)
+        );
         assert_eq!(on["mcpAppLocalFrameEnabled"], serde_json::Value::Bool(true));
         config.builtin_browser = true;
         let entry = library_entry(&config, &status, &[]);
