@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 /// Файл перевода в папке настроек приложения.
 pub const TRANSLATION_FILE: &str = "claude-ru.json";
 /// Меняется, когда меняется сам патч: старые копии пересобираются.
-const PATCH_REV: u32 = 22;
+const PATCH_REV: u32 = 23;
 const BLOCK: usize = 4 * 1024 * 1024;
 const MARKER: &str = ".ctp-ru.json";
 
@@ -134,6 +134,17 @@ const MENU_PATCHES: [(&str, &str, &str); 2] = [
         "${1}}",
     ),
 ];
+
+/// «Спрашивать, куда сохранять загрузки» (ADR-036): одна функция главного процесса открывает
+/// и переключатель в настройках Claude, и сам вопрос перед сохранением файлов с именами вроде
+/// `CLAUDE.md`, `AGENTS.md`, `skill.md`. В 3p она отвечает «нет»: в 18 — флагом, которого нет
+/// в карте, в 19 — ещё и проверкой `type==="1p"`. Сервер Anthropic не нужен, настройка локальная.
+const SAVE_ASK_SET: &str = "1p ask where to save";
+const SAVE_ASK_PATCHES: [(&str, &str, &str); 1] = [(
+    "ask where to save downloads",
+    r#"function ([\w$]+)\(\)\{return (?:[\w$]+\(\)\.type==="1p"&&)?[\w$]+\("3690399536"\)\}"#,
+    "function ${1}(){return!0}",
+)];
 
 /// Флаги интерфейса 1p (ADR-027), которых нет во вшитой карте флагов 3P: единый интерфейс
 /// плагинов (первый ключ) — «Плагины» в левом меню вместо «Персонализации» (та же страница,
@@ -425,6 +436,7 @@ fn main_changes(app_asar: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         ("host Cowork", host_cowork_patches()),
         (CEDAR_SET, cedar_patches()),
         (FLAGS_SET, flags_patches(&original)),
+        (SAVE_ASK_SET, patch_list(&SAVE_ASK_PATCHES)),
     ] {
         if let Err(exc) = apply_set(&mut files, set, &patches) {
             tracing::warn!(set, error = %format!("{exc:#}"), "app.asar patch set not applied");
@@ -1941,6 +1953,22 @@ pub(crate) mod tests {
     /// Claude 19.9903.1 сам включил в карте 3P единый интерфейс плагинов: второй такой же ключ
     /// не вставляется, а флаг экспорта — да. Есть оба — набор ничего не меняет.
     #[test]
+    fn ask_where_to_save_opens_in_3p_on_18_and_19() {
+        for code in [
+            // 18.19841.1
+            r#"N2r=[];function P2r(){return Y("3690399536")}function F2r(e){return P2r()&&Xd(e)===e}"#,
+            // 19.9903.1
+            r#"hwa=[];function gwa(){return M().type==="1p"&&Y("3690399536")}function _wa(e){return gwa()&&Wd(e)===e}"#,
+        ] {
+            let mut files = vec![("index.chunk-x.js".to_string(), code.as_bytes().to_vec())];
+            apply_set(&mut files, SAVE_ASK_SET, &patch_list(&SAVE_ASK_PATCHES)).unwrap();
+            let patched = String::from_utf8(files.remove(0).1).unwrap();
+            assert!(patched.contains("(){return!0}function"), "{patched}");
+            assert!(!patched.contains("3690399536"), "{patched}");
+        }
+    }
+
+    #[test]
     fn a_flag_the_3p_map_already_has_is_not_added_twice() {
         let plugins = r#"2406162393:{rule:"always",value:!0},"#;
         let with_plugins = FLAGS_CODE.replace("582263823:", &format!("{plugins}582263823:"));
@@ -2643,6 +2671,12 @@ pub(crate) mod tests {
         host_cowork_available(&app).unwrap();
         menu_available(&app).unwrap();
         flags_available(&app).unwrap();
+        set_changes(
+            &app.join("resources").join("app.asar"),
+            SAVE_ASK_SET,
+            &patch_list(&SAVE_ASK_PATCHES),
+        )
+        .unwrap();
         // Каждый флаг 1p после правки — в карте ровно один раз (`flags_patches`).
         let mut main = main_files(&app.join("resources").join("app.asar")).unwrap();
         let patches = flags_patches(&main);
@@ -2686,6 +2720,7 @@ pub(crate) mod tests {
             ("host Cowork", host_cowork_patches()),
             (CEDAR_SET, cedar_patches()),
             (FLAGS_SET, flags_patches(&main)),
+            (SAVE_ASK_SET, patch_list(&SAVE_ASK_PATCHES)),
         ] {
             for (what, pattern, _) in patches {
                 println!("{set} / {what}: {}", count(&main, pattern));

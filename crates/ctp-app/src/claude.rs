@@ -589,6 +589,17 @@ fn library_entry(
     entry["artifactsEnabled"] = artifacts.clone();
     entry["artifactsDesignEnabled"] = artifacts.clone();
     entry["artifactsSlidesEnabled"] = artifacts;
+    let on_or_unset = |on: bool| {
+        if on {
+            json!(true)
+        } else {
+            serde_json::Value::Null
+        }
+    };
+    // Ключи только для 3p, по умолчанию выключены (ADR-036): главный чат проектов Cowork
+    // с пунктом «Проекты» в Code и виджеты MCP без хоста Anthropic.
+    entry["projectCoordinatorEnabled"] = on_or_unset(config.project_coordinator);
+    entry["mcpAppLocalFrameEnabled"] = on_or_unset(config.mcp_local_frame);
     entry
 }
 
@@ -1835,6 +1846,14 @@ mod tests {
             None,
             "без галочки ключ не пишется: действует выбор человека в окне Claude"
         );
+        // ADR-036: unticked — the key is removed (null), so Claude's own default (off) holds.
+        let off = library_entry(&config, &status, &[]);
+        assert!(off["projectCoordinatorEnabled"].is_null() && off["mcpAppLocalFrameEnabled"].is_null());
+        config.project_coordinator = true;
+        config.mcp_local_frame = true;
+        let on = library_entry(&config, &status, &[]);
+        assert_eq!(on["projectCoordinatorEnabled"], serde_json::Value::Bool(true));
+        assert_eq!(on["mcpAppLocalFrameEnabled"], serde_json::Value::Bool(true));
         config.builtin_browser = true;
         let entry = library_entry(&config, &status, &[]);
         assert_eq!(

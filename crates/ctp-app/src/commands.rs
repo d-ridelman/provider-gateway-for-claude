@@ -293,6 +293,8 @@ pub fn save_settings(
     next.russian_ui = input.russian_ui;
     next.builtin_browser = input.builtin_browser;
     next.artifacts = input.artifacts;
+    next.project_coordinator = input.project_coordinator;
+    next.mcp_local_frame = input.mcp_local_frame;
     next.cowork_mode = pick(Some(input.cowork_mode), crate::model::COWORK_MODES)
         .unwrap_or_else(|| "host".to_string());
     next.code_dir = input

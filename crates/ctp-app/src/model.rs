@@ -24,6 +24,13 @@ pub struct Config {
     /// Артефакты Design/Slides (`artifacts*` в 3p-конфиге), бета.
     #[serde(default)]
     pub artifacts: bool,
+    /// Главный чат проектов Cowork и «Проекты» в Code (`projectCoordinatorEnabled`), бета, ADR-036.
+    #[serde(default)]
+    pub project_coordinator: bool,
+    /// Виджеты MCP-коннекторов рисуются локально, без `claudemcpcontent.com`
+    /// (`mcpAppLocalFrameEnabled`), ADR-036.
+    #[serde(default)]
+    pub mcp_local_frame: bool,
     /// Cowork: `off` — только Chat, `host` — на хосте без VM, `vm` — через MSIX.
     #[serde(default = "default_cowork_mode")]
     pub cowork_mode: String,
@@ -145,6 +152,8 @@ impl Default for Config {
             russian_ui: false,
             builtin_browser: false,
             artifacts: false,
+            project_coordinator: false,
+            mcp_local_frame: false,
             cowork_mode: default_cowork_mode(),
             code_dir: None,
             language: None,
@@ -223,6 +232,8 @@ pub struct UiConfig {
     pub builtin_browser: bool,
     /// Артефакты Design/Slides в 3p-профиле Claude.
     pub artifacts: bool,
+    pub project_coordinator: bool,
+    pub mcp_local_frame: bool,
     /// Режим Cowork: `off`, `host` или `vm`.
     pub cowork_mode: String,
     /// Есть ли файл перевода `claude-ru.json` в папке настроек.
@@ -376,6 +387,10 @@ pub struct SettingsInput {
     pub builtin_browser: bool,
     #[serde(default)]
     pub artifacts: bool,
+    #[serde(default)]
+    pub project_coordinator: bool,
+    #[serde(default)]
+    pub mcp_local_frame: bool,
     #[serde(default = "default_cowork_mode")]
     pub cowork_mode: String,
     #[serde(default)]

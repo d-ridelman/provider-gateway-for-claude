@@ -4,6 +4,11 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- **Two more things of regular Claude that need no Anthropic account**, as ticks in Settings, both off by default. **Cowork project lead chat (beta)**: a Cowork project gets a lead chat where you give a task and Claude runs it in parallel threads, and the left menu of Code gets Projects; parallel threads spend the provider's tokens fast, and the lead chats stay read-only if you untick it later. **Connector widgets without Anthropic's server**: interactive MCP widgets are drawn on this computer instead of loading from `claudemcpcontent.com`. Both are Claude's own third-party settings (`projectCoordinatorEnabled`, `mcpAppLocalFrameEnabled`); neither was checked live (ADR-036).
+- **Ask where to save downloads in the Claude copy.** Regular Claude asks where to save a file Claude made when its name looks like agent instructions (`CLAUDE.md`, `AGENTS.md`, `skill.md`), and Settings has the switch; third-party mode turned both off. The copy PGC builds now has them, on Claude 18 and 19 (ADR-036).
+
 ### Fixed
 
 - **The Russian interface of the Claude copy is almost complete again.** claude.ai now serves its Russian catalog with keys cut to six characters, and Claude Desktop looks strings up by the full ten: taken as is, the catalog covered 2% of Claude 19's strings, so a new install got a nearly English interface, and an older translation stayed without the strings Claude added since. PGC now expands the short keys to Claude's own (a key whose six characters two of Claude's keys share is left out) and adds the result to the translation it already has; the newer text wins, and strings gone from the site stay. On Claude 19.9903.1 coverage goes from 82.5% to 98%; the rest are strings claude.ai does not have. A translation saved before this is downloaded once more.

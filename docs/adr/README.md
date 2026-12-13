@@ -64,3 +64,4 @@
 | [033](033-newest-claude-and-portable-updates.md) | «Открыть Claude» берёт самый свежий Claude; портативный обновляется фоном | Accepted |
 | [034](034-pgc-update-notice-and-portable.md) | Новая версия PGC: трей и уведомление; портативный обновляет свой exe | Accepted |
 | [035](035-provider-account-sign-in.md) | Вход в провайдера через аккаунт: подписка вместо ключа, только свой `client_id` | Accepted |
+| [036](036-local-1p-features-in-3p.md) | Функции 1p без аккаунта Anthropic: главный чат проектов, локальные виджеты MCP, вопрос перед сохранением | Accepted |

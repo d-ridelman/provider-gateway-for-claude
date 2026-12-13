@@ -390,6 +390,8 @@ pub fn ui_config(config: &Config, dir: &Path) -> UiConfig {
         russian_ui: config.russian_ui,
         builtin_browser: config.builtin_browser,
         artifacts: config.artifacts,
+        project_coordinator: config.project_coordinator,
+        mcp_local_frame: config.mcp_local_frame,
         cowork_mode: config.cowork_mode.clone(),
         code_dir: config.code_dir.clone(),
         compact_window: config.compact_window.clone(),

@@ -56,7 +56,7 @@ const el = Object.fromEntries(
     "accountCode", "accountCopyBtn", "accountOpenBtn", "accountCancelBtn", "accountHint", "openrouterLoginBtn",
     "aliasBox", "aliasList", "windowBox", "windowList", "bodyBox", "bodyList", "deleteBtn", "formNotice", "settingsPanel", "portInput", "languageInput",
     "claudePathInput", "codeDirInput", "compactWindowInput", "launchCodeBtn", "launchRegularBtn", "tokenInput", "russianInput",
-    "builtinBrowserInput", "artifactsInput", "coworkModeInput", "coworkModeHint",
+    "builtinBrowserInput", "artifactsInput", "projectCoordinatorInput", "mcpLocalFrameInput", "coworkModeInput", "coworkModeHint",
     "claudeState", "claudeStateText", "langBtn", "themeBtn", "themeInput",
     "russianFileHint", "claudeWarn", "claudeCheckList", "startBtn", "stopBtn", "launchBtn", "modelCount",
     "logPanel", "logText", "logsBtn", "toast", "toastText", "presetField", "presetInput", "fetchModelsBtn",
@@ -1490,6 +1490,8 @@ function settingsDirty() {
     el.russianInput.checked !== !!c.russianUi ||
     el.builtinBrowserInput.checked !== !!c.builtinBrowser ||
     el.artifactsInput.checked !== !!c.artifacts ||
+    el.projectCoordinatorInput.checked !== !!c.projectCoordinator ||
+    el.mcpLocalFrameInput.checked !== !!c.mcpLocalFrame ||
     el.coworkModeInput.value !== (c.coworkMode ?? "host") ||
     el.autoUpdateInput.checked !== (c.autoUpdate !== false) ||
     el.codePortableInput.checked !== !!c.codePortable ||
@@ -1582,6 +1584,8 @@ function renderSettings() {
   el.russianInput.checked = !!state.config.russianUi;
   el.builtinBrowserInput.checked = !!state.config.builtinBrowser;
   el.artifactsInput.checked = !!state.config.artifacts;
+  el.projectCoordinatorInput.checked = !!state.config.projectCoordinator;
+  el.mcpLocalFrameInput.checked = !!state.config.mcpLocalFrame;
   el.coworkModeInput.value = state.config.coworkMode ?? "host";
   updateCoworkHint();
   // Whether the translation is fine is said by the self-check below; here only "not yet".
@@ -2590,6 +2594,8 @@ async function saveSettings() {
         russianUi: el.russianInput.checked,
         builtinBrowser: el.builtinBrowserInput.checked,
         artifacts: el.artifactsInput.checked,
+        projectCoordinator: el.projectCoordinatorInput.checked,
+        mcpLocalFrame: el.mcpLocalFrameInput.checked,
         coworkMode: el.coworkModeInput.value,
         language: el.languageInput.value,
         theme: el.themeInput.value,
